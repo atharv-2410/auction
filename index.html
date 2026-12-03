@@ -126,18 +126,48 @@ function uid(){return Math.random().toString(36).slice(2,9)}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function tcolor(i){return 'hsl('+COLORS[i%COLORS.length]+' 58% 46%)'}
 
+function defaultPool(){
+  var names=[
+    ['Virat Kohli','Batter',200,95],['Rohit Sharma','Batter',200,94],['Babar Azam','Batter',200,93],['Travis Head','Batter',200,94],['Shubman Gill','Batter',200,94],
+    ['Suryakumar Yadav','Batter',200,96],['Yashasvi Jaiswal','Batter',150,93],['Harry Brook','Batter',150,91],['Joe Root','Batter',150,92],['Steve Smith','Batter',150,91],
+    ['Ruturaj Gaikwad','Batter',100,89],['Rinku Singh','Batter',100,90],['Shreyas Iyer','Batter',150,91],['Faf du Plessis','Batter',100,88],['David Miller','Batter',150,91],
+    ['Aiden Markram','Batter',100,88],['Kane Williamson','Batter',150,91],['Glenn Phillips','Batter',150,90],['Dawid Malan','Batter',100,86],['Shai Hope','Batter',100,88],
+    ['Shimron Hetmyer','Batter',100,87],['Pathum Nissanka','Batter',100,87],['Charith Asalanka','Batter',100,86],['Ibrahim Zadran','Batter',100,87],['Sai Sudharsan','Batter',100,89],
+    ['Tilak Varma','Batter',150,91],['Dewald Brevis','Batter',100,87],['Abhishek Sharma','Batter',200,93],['Devon Conway','Batter',100,89],['David Warner','Batter',150,92],
+    ['Nitish Rana','Batter',100,85],['Rahul Tripathi','Batter',100,84],['Prithvi Shaw','Batter',100,83],['Mayank Agarwal','Batter',100,84],['Manish Pandey','Batter',100,82],
+    ['Jasprit Bumrah','Bowler',200,99],['Rashid Khan','Bowler',200,98],['Mitchell Starc','Bowler',200,96],['Pat Cummins','Bowler',200,96],['Kagiso Rabada','Bowler',200,95],
+    ['Shaheen Afridi','Bowler',200,95],['Trent Boult','Bowler',200,95],['Jofra Archer','Bowler',150,92],['Mohammed Shami','Bowler',150,94],['Arshdeep Singh','Bowler',150,92],
+    ['Kuldeep Yadav','Bowler',150,94],['Yuzvendra Chahal','Bowler',150,92],['Mohammed Siraj','Bowler',150,91],['Adam Zampa','Bowler',150,91],['Josh Hazlewood','Bowler',150,94],
+    ['Nathan Lyon','Bowler',100,89],['Mark Wood','Bowler',150,91],['Adil Rashid','Bowler',150,90],['Reece Topley','Bowler',100,87],['Haris Rauf','Bowler',150,91],
+    ['Naseem Shah','Bowler',150,91],['Abrar Ahmed','Bowler',100,88],['Lockie Ferguson','Bowler',150,90],['Matt Henry','Bowler',150,91],['Tabraiz Shamsi','Bowler',100,87],
+    ['Maheesh Theekshana','Bowler',100,88],['Matheesha Pathirana','Bowler',150,92],['Fazalhaq Farooqi','Bowler',100,88],['Mujeeb Ur Rahman','Bowler',100,89],['Noor Ahmad','Bowler',150,91],
+    ['T Natarajan','Bowler',100,88],['Bhuvneshwar Kumar','Bowler',100,90],['Avesh Khan','Bowler',100,87],['Varun Chakravarthy','Bowler',150,92],['Sandeep Sharma','Bowler',100,88],
+    ['Ravindra Jadeja','All-rounder',200,98],['Hardik Pandya','All-rounder',200,97],['Ben Stokes','All-rounder',200,96],['Andre Russell','All-rounder',200,97],['Sunil Narine','All-rounder',200,98],
+    ['Sam Curran','All-rounder',150,92],['Axar Patel','All-rounder',150,94],['Cameron Green','All-rounder',200,93],['Glenn Maxwell','All-rounder',200,94],['Mitchell Marsh','All-rounder',150,91],
+    ['Sikandar Raza','All-rounder',150,90],['Mohammad Nabi','All-rounder',150,89],['Shakib Al Hasan','All-rounder',150,94],['Mehidy Hasan Miraz','All-rounder',100,88],['Washington Sundar','All-rounder',100,89],
+    ['Azmatullah Omarzai','All-rounder',150,91],['Rachin Ravindra','All-rounder',150,93],['Daryl Mitchell','All-rounder',150,92],['Romario Shepherd','All-rounder',100,88],['Shadab Khan','All-rounder',150,90],
+    ['MS Dhoni','Wicketkeeper',200,96],['Rishabh Pant','Wicketkeeper',200,97],['Jos Buttler','Wicketkeeper',200,97],['Quinton de Kock','Wicketkeeper',200,95],['Sanju Samson','Wicketkeeper',200,95],
+    ['KL Rahul','Wicketkeeper',150,94],['Nicholas Pooran','Wicketkeeper',200,96],['Phil Salt','Wicketkeeper',150,94],['Ishan Kishan','Wicketkeeper',150,92],['Heinrich Klaasen','Wicketkeeper',200,98],
+    ['Jonny Bairstow','Wicketkeeper',150,91],['Alex Carey','Wicketkeeper',100,89],['Josh Inglis','Wicketkeeper',150,92],['Rahmanullah Gurbaz','Wicketkeeper',150,90],['Litton Das','Wicketkeeper',100,88],
+    ['Kusal Mendis','Wicketkeeper',100,89],['Mushfiqur Rahim','Wicketkeeper',100,90],['Ryan Rickelton','Wicketkeeper',100,89],['Dhruv Jurel','Wicketkeeper',100,89],['Jitesh Sharma','Wicketkeeper',100,88]
+  ];
+  return names.map(function(p){return {id:uid(),name:p[0],role:p[1],base:p[2],rating:p[3],status:'pending',team:null,price:0}});
+}
 function sampleState(){
-  var names=[['Arjun Verma','Batter',200,92],['Rohan Iyer','Bowler',150,89],['Karan Malhotra','All-rounder',200,94],['Vikram Rao','Wicketkeeper',100,86],
-    ['Sameer Khan','Bowler',100,84],['Dev Patel','Batter',150,88],['Nikhil Joshi','All-rounder',100,82],['Aman Sethi','Bowler',50,76],
-    ['Tushar Nair','Batter',75,79],['Imran Sheikh','All-rounder',125,85],['Yash Kulkarni','Wicketkeeper',50,74],['Harsh Menon','Bowler',75,78]];
   return {
     settings:{cur:'₹',unit:'Lakh',purse:10000,maxSquad:6,increment:25,defaultBase:50,defaultRating:75,order:'listed',formation:null},
     teams:[0,1,2,3].map(function(i){return {id:uid(),name:'Team '+(i+1),ci:i}}),
-    players:names.map(function(p){return {id:uid(),name:p[0],role:p[1],base:p[2],rating:p[3],status:'pending',team:null,price:0}}),
+    players:defaultPool(),
     current:null,bid:0,bidTeam:null,bids:[],log:[]
   };
 }
-function load(){try{var s=localStorage.getItem(KEY);if(s){var o=JSON.parse(s);if(o&&o.teams&&o.players&&o.settings){if(o.settings.defaultRating==null)o.settings.defaultRating=75;return o}}}catch(e){}return null}
+function load(){try{var s=localStorage.getItem(KEY);if(s){var o=JSON.parse(s);if(o&&o.teams&&o.players&&o.settings){
+  if(o.settings.defaultRating==null)o.settings.defaultRating=75;
+  if(o.players.length===12&&o.players[0]&&o.players[0].name==='Arjun Verma'&&(!o.log||!o.log.length)&&o.players.every(function(p){return p.status==='pending'})){
+    o.players=defaultPool();
+  }
+  return o;
+}}}catch(e){}return null}
 var state=load()||sampleState();
 function save(){try{localStorage.setItem(KEY,JSON.stringify(state))}catch(e){}}
 var view='setup',ui={filter:'all',confirm:null,csv:'',analysisCsv:'',focusId:null};
@@ -157,6 +187,16 @@ function pending(){return state.players.filter(function(p){return p.status==='pe
 function nextAmount(){var p=player(state.current);if(!p)return 0;return state.bidTeam?state.bid+state.settings.increment:p.base}
 function canBid(t,amt){return left(t)>=amt&&count(t.id)<state.settings.maxSquad}
 function num(v,d){var n=parseFloat(v);return isNaN(n)?d:n}
+function parseAmount(v,d){
+  if(v==null||v==='')return d;
+  var s=String(v).replace(/,/g,'').trim();
+  var m=s.match(/-?\d+(?:\.\d+)?/);if(!m)return d;
+  var n=parseFloat(m[0]);if(isNaN(n))return d;
+  var unit=String(state.settings.unit||'').trim().toLowerCase();
+  if(/\bcr(ore)?s?\b/i.test(s)&&unit==='lakh')n*=100;
+  else if(/\blakhs?\b/i.test(s)&&unit==='cr')n/=100;
+  return Math.max(0,Math.round(n*100)/100);
+}
 function pRating(p){var def=num(state.settings.defaultRating,75);return clamp(Math.round(num(p&&p.rating,def)),1,100)}
 function toast(msg){var el=document.getElementById('toast');el.textContent=msg;el.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(function(){el.hidden=true},2400)}
 function head(){
@@ -344,17 +384,18 @@ function renderSetup(){
     field('Bid increment','increment',s.increment,'number')+field('Default base price','defaultBase',s.defaultBase,'number')+
     '<label class="f">Default player rating (1–100)<input type="number" min="1" max="100" value="'+esc(s.defaultRating==null?75:s.defaultRating)+'" data-scope="setting" data-key="defaultRating"></label>'+
     '<label class="f">Player order<select data-scope="setting" data-key="order"><option value="listed"'+(s.order==='listed'?' selected':'')+'>As listed</option><option value="random"'+(s.order==='random'?' selected':'')+'>Random</option></select></label>'+
-    '</div><p class="hint">Amounts are in your unit. With the unit "Lakh", amounts of 100 and above show as Cr (crore). Ratings (1–100) drive player rankings and result analysis.</p></div>'+
+    '</div><p class="hint">Amounts are in your unit. With the unit "Lakh", amounts of 100 and above show as Cr (crore). Ratings (1–100) are illustrative auction-game ratings, not official cricket rankings.</p></div>'+
   '<div class="panel"><h2>Teams</h2><div class="row"><span class="hint">Number of teams</span><div class="stepper">'+
     '<button type="button" class="btn" data-action="team-dec" aria-label="Remove a team">−</button><span class="num" id="tcount">'+state.teams.length+'</span>'+
     '<button type="button" class="btn" data-action="team-inc" aria-label="Add a team">+</button></div></div>'+
     '<div class="grid2">'+teamsHtml+'</div></div>'+
   '<div class="panel"><div class="row" style="justify-content:space-between"><h2>Players ('+state.players.length+')</h2>'+
     '<div class="row"><button type="button" class="btn pri" data-action="add-player">Add player</button>'+
+    '<button type="button" class="btn" data-action="load-default">'+(ui.confirm==='default'?'Tap again to load 110':'Load default 110')+'</button>'+
     '<button type="button" class="btn bad" data-action="clear-players">'+(ui.confirm==='clear'?'Tap again to clear all':'Clear list')+'</button></div></div>'+
     playersHead+(playersHtml||'<div class="empty">No players yet. Add one or paste a list below.</div>')+
-    '<label class="f">Paste a list, one player per line: Name, Role, Base price, Rating<textarea id="bulk" placeholder="Arjun Verma, Batter, 200, 92&#10;Rohan Iyer, Bowler, 150, 89"></textarea></label>'+
-    '<div class="row"><button type="button" class="btn" data-action="import">Add pasted players</button><span class="hint">Role, base price, and rating (1–100) are optional.</span></div></div>'+
+    '<label class="f">Paste a list, one player per line: Name, Role, Base price, Rating<textarea id="bulk" placeholder="Virat Kohli, Batter, ₹2 Cr, 95&#10;Jasprit Bumrah, Bowler, ₹2 Cr, 99"></textarea></label>'+
+    '<div class="row"><button type="button" class="btn" data-action="import">Add pasted players</button><span class="hint">Role, base price (supports numbers or ₹ Cr), and rating (1–100) are optional.</span></div></div>'+
   '<div class="panel"><h2>Start or restart</h2><div class="row">'+
     '<button type="button" class="btn pri" data-action="go-auction">'+(started?'Continue auction':'Start auction')+'</button>'+
     '<button type="button" class="btn bad" data-action="reset-auction">'+(ui.confirm==='reset'?'Tap again to reset results':'Reset auction results')+'</button></div>'+
@@ -617,13 +658,15 @@ var actions={
     state.players=state.players.filter(function(x){return x.id!==d.id})},
   'clear-players':function(){if(ui.confirm!=='clear'){ui.confirm='clear';return}
     state.players=[];state.current=null;state.bids=[];state.bid=0;state.bidTeam=null;state.log=[];ui.confirm=null},
+  'load-default':function(){if(state.players.length&&ui.confirm!=='default'){ui.confirm='default';return}
+    state.players=defaultPool();state.current=null;state.bids=[];state.bid=0;state.bidTeam=null;state.log=[];ui.confirm=null;toast('Loaded 110 default players')},
   import:function(){
     var ta=document.getElementById('bulk');var lines=ta.value.split(/\n/);var n=0;
     lines.forEach(function(line){line=line.trim();if(!line)return;
       var parts=line.split(/\t|,/).map(function(x){return x.trim()});
       if(!parts[0])return;
       var r=parts[3]!=null&&parts[3]!==''?clamp(Math.round(num(parts[3],num(state.settings.defaultRating,75))),1,100):num(state.settings.defaultRating,75);
-      state.players.push({id:uid(),name:parts[0],role:parts[1]||'',base:num(parts[2],state.settings.defaultBase),rating:r,status:'pending',team:null,price:0});n++});
+      state.players.push({id:uid(),name:parts[0],role:parts[1]||'',base:parseAmount(parts[2],state.settings.defaultBase),rating:r,status:'pending',team:null,price:0});n++});
     toast(n?n+' players added':'Nothing to add')},
   'go-auction':function(){view='auction'},
   'reset-auction':function(){if(ui.confirm!=='reset'){ui.confirm='reset';return}
@@ -669,7 +712,7 @@ var actions={
 document.addEventListener('click',function(e){
   var el=e.target.closest('[data-action]');if(!el)return;
   var a=el.getAttribute('data-action');
-  if(ui.confirm&&!((ui.confirm==='clear'&&a==='clear-players')||(ui.confirm==='reset'&&a==='reset-auction')))ui.confirm=null;
+  if(ui.confirm&&!((ui.confirm==='clear'&&a==='clear-players')||(ui.confirm==='reset'&&a==='reset-auction')||(ui.confirm==='default'&&a==='load-default')))ui.confirm=null;
   if(actions[a]){actions[a](el.dataset);save();render();
     if(a==='bid'||a==='cbid'){var b=document.getElementById('bidnum');if(b){b.classList.add('bump');setTimeout(function(){b.classList.remove('bump')},160)}}}
 });
