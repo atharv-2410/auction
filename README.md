@@ -1,6 +1,6 @@
 # Player Auction Desk
 
-A single-file website to run a player auction. Set the number of teams, purse, squad size, bid increment and player list, then bid, sell and track squads. Results can be copied as CSV. Data is saved in each visitor's own browser.
+A single-file website to run a player auction. Set the number of teams, purse, squad size, bid increment, player list, and player ratings (1–100), then bid, sell, track squads, and view result analysis based on player rankings and overall team formation. Results and analysis can be copied as CSV. Data is saved in each visitor's own browser.
 
 ## Deploy on Vercel
 
