@@ -9,5 +9,9 @@
   },
   "engines": {
     "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "@vercel/functions": "^3.12.1",
+    "pg": "^8.23.1"
   }
 }

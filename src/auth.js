@@ -63,45 +63,45 @@ function formatSessionCookie(token, req, maxAgeSec) {
   return parts.join('; ');
 }
 
-function createSession(db, { role, teamId = null, adminId = null }) {
+async function createSession(db, { role, teamId = null, adminId = null }) {
   const token = crypto.randomBytes(32).toString('hex');
   const tokenHash = hashToken(token);
   const now = Date.now();
   const expiresAt = now + SESSION_TTL_MS;
-  db.prepare(`
+  await db.run(`
     INSERT INTO sessions (token_hash, role, team_id, admin_id, created_at, expires_at, revoked)
     VALUES (?, ?, ?, ?, ?, ?, 0)
-  `).run(tokenHash, role, teamId, adminId, now, expiresAt);
+  `, [tokenHash, role, teamId, adminId, now, expiresAt]);
   return { token, expiresAt };
 }
 
-function getSession(db, req) {
+async function getSession(db, req) {
   const cookies = parseCookies(req);
   const token = cookies[SESSION_COOKIE];
   if (!token) return null;
   const tokenHash = hashToken(token);
   const now = Date.now();
-  const row = db.prepare(`
+  const row = await db.get(`
     SELECT s.token_hash, s.role, s.team_id, s.admin_id, s.expires_at,
            t.name AS team_name, t.short_code AS team_short_code, t.color_index AS team_color_index
     FROM sessions s
     LEFT JOIN teams t ON t.id = s.team_id
     WHERE s.token_hash = ? AND s.revoked = 0 AND s.expires_at > ?
-  `).get(tokenHash, now);
+  `, [tokenHash, now]);
   if (!row) return null;
   if (row.role === 'team' && !row.team_id) return null;
   return row;
 }
 
-function revokeSession(db, req) {
+async function revokeSession(db, req) {
   const cookies = parseCookies(req);
   const token = cookies[SESSION_COOKIE];
   if (!token) return;
-  db.prepare('UPDATE sessions SET revoked = 1 WHERE token_hash = ?').run(hashToken(token));
+  await db.run('UPDATE sessions SET revoked = 1 WHERE token_hash = ?', [hashToken(token)]);
 }
 
-function revokeTeamSessions(db, teamId) {
-  db.prepare('UPDATE sessions SET revoked = 1 WHERE team_id = ?').run(teamId);
+async function revokeTeamSessions(db, teamId) {
+  await db.run('UPDATE sessions SET revoked = 1 WHERE team_id = ?', [teamId]);
 }
 
 function getClientIp(req) {
@@ -112,43 +112,43 @@ function getClientIp(req) {
   return req.socket?.remoteAddress || 'unknown';
 }
 
-function checkRateLimit(db, scopeKey, maxFailures = 5, windowMs = 60_000, lockMs = 60_000) {
+async function checkRateLimit(db, scopeKey, maxFailures = 5, windowMs = 60_000, lockMs = 60_000) {
   const now = Date.now();
-  const row = db.prepare('SELECT failures, window_start, locked_until FROM auth_rate_limits WHERE scope_key = ?').get(scopeKey);
+  const row = await db.get('SELECT failures, window_start, locked_until FROM auth_rate_limits WHERE scope_key = ?', [scopeKey]);
   if (!row) return { allowed: true, retryAfterSec: 0 };
   if (row.locked_until && row.locked_until > now) {
     return { allowed: false, retryAfterSec: Math.ceil((row.locked_until - now) / 1000) };
   }
   if (now - row.window_start > windowMs) {
-    db.prepare('DELETE FROM auth_rate_limits WHERE scope_key = ?').run(scopeKey);
+    await db.run('DELETE FROM auth_rate_limits WHERE scope_key = ?', [scopeKey]);
     return { allowed: true, retryAfterSec: 0 };
   }
   if (row.failures >= maxFailures) {
     const lockedUntil = now + lockMs;
-    db.prepare('UPDATE auth_rate_limits SET locked_until = ? WHERE scope_key = ?').run(lockedUntil, scopeKey);
+    await db.run('UPDATE auth_rate_limits SET locked_until = ? WHERE scope_key = ?', [lockedUntil, scopeKey]);
     return { allowed: false, retryAfterSec: Math.ceil(lockMs / 1000) };
   }
   return { allowed: true, retryAfterSec: 0 };
 }
 
-function recordAuthFailure(db, scopeKey, maxFailures = 5, windowMs = 60_000, lockMs = 60_000) {
+async function recordAuthFailure(db, scopeKey, maxFailures = 5, windowMs = 60_000, lockMs = 60_000) {
   const now = Date.now();
-  const row = db.prepare('SELECT failures, window_start FROM auth_rate_limits WHERE scope_key = ?').get(scopeKey);
+  const row = await db.get('SELECT failures, window_start FROM auth_rate_limits WHERE scope_key = ?', [scopeKey]);
   if (!row || (now - row.window_start > windowMs)) {
-    db.prepare(`
+    await db.run(`
       INSERT INTO auth_rate_limits (scope_key, failures, window_start, locked_until)
       VALUES (?, 1, ?, NULL)
       ON CONFLICT(scope_key) DO UPDATE SET failures = 1, window_start = excluded.window_start, locked_until = NULL
-    `).run(scopeKey, now);
+    `, [scopeKey, now]);
     return;
   }
   const next = row.failures + 1;
   const lockedUntil = next >= maxFailures ? now + lockMs : null;
-  db.prepare('UPDATE auth_rate_limits SET failures = ?, locked_until = ? WHERE scope_key = ?').run(next, lockedUntil, scopeKey);
+  await db.run('UPDATE auth_rate_limits SET failures = ?, locked_until = ? WHERE scope_key = ?', [next, lockedUntil, scopeKey]);
 }
 
-function clearAuthFailures(db, scopeKey) {
-  db.prepare('DELETE FROM auth_rate_limits WHERE scope_key = ?').run(scopeKey);
+async function clearAuthFailures(db, scopeKey) {
+  await db.run('DELETE FROM auth_rate_limits WHERE scope_key = ?', [scopeKey]);
 }
 
 module.exports = {

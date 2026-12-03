@@ -310,7 +310,11 @@
           : view === 'analysis' ? renderAnalysisTab(latestState)
           : renderBidsTab(latestState);
 
-        app.innerHTML = tabs + content;
+        var warnBanner = latestState.storageWarning
+          ? '<div class="panel" style="border-color:var(--bid);background:var(--bid-bg)"><b>Storage Notice:</b> ' + PAD.esc(latestState.storageWarning) + '</div>'
+          : '';
+
+        app.innerHTML = warnBanner + tabs + content;
         PAD.bindSortableTables(app);
       }
 

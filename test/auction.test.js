@@ -10,6 +10,8 @@ process.env.SEED_TEAM_PINS = 'sequential';
 process.env.SUPPRESS_SEED_LOG = '1';
 
 const { createAppServer } = require('../server');
+const { createAppHandler } = require('../src/app');
+const { openDatabase } = require('../src/db');
 
 class ClientSession {
   constructor(baseUrl) {
@@ -42,7 +44,7 @@ class ClientSession {
 }
 
 async function startTestServer(dbPath) {
-  const ctx = createAppServer({ dbPath });
+  const ctx = await createAppServer({ dbPath });
   await new Promise((resolve) => ctx.server.listen(0, '127.0.0.1', resolve));
   const port = ctx.server.address().port;
   return { ...ctx, baseUrl: `http://127.0.0.1:${port}` };
@@ -284,13 +286,13 @@ test('Full multi-team online auction: auth, isolation, 5-team concurrency, timer
     assert.equal(sharedBid2.json.bid.teamId, teams[9].id);
 
     // 12. Immutability trigger on bids table
-    assert.throws(() => {
-      srv.db.prepare('DELETE FROM bids').run();
+    await assert.rejects(async () => {
+      await srv.db.run('DELETE FROM bids');
     }, /immutable|cannot be deleted/i);
 
     // 13. Data persistence across server restart
     sse.close();
-    srv.server.closeAll();
+    await srv.server.closeAll();
     srv = await startTestServer(dbPath);
 
     challenger.client.baseUrl = srv.baseUrl;
@@ -370,15 +372,42 @@ test('Full multi-team online auction: auth, isolation, 5-team concurrency, timer
     assert.equal(reLogin.json.teamName, 'Mumbai Mavericks');
 
     // 17. Reset auction creates fresh round while preserving historical bids in DB
-    const totalBidsBefore = srv.db.prepare('SELECT COUNT(*) AS cnt FROM bids').get().cnt;
+    const totalBidsBefore = Number((await srv.db.get('SELECT COUNT(*) AS cnt FROM bids')).cnt);
     assert.ok(totalBidsBefore >= 4);
     const resetRes = await admin.req('/api/admin/reset-auction', { method: 'POST', body: {} });
     assert.equal(resetRes.status, 200);
     assert.equal(resetRes.json.state.auction.counts.sold, 0);
-    const totalBidsAfter = srv.db.prepare('SELECT COUNT(*) AS cnt FROM bids').get().cnt;
+    const totalBidsAfter = Number((await srv.db.get('SELECT COUNT(*) AS cnt FROM bids')).cnt);
     assert.equal(totalBidsAfter, totalBidsBefore);
   } finally {
-    srv.server.closeAll();
+    await srv.server.closeAll();
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+  }
+});
+
+test('Vercel serverless handler mode works cleanly for health, teams, signup, and login', async () => {
+  const db = await openDatabase(':memory:');
+  const { handleRequest } = createAppHandler({ getDb: async () => db, isServerless: true });
+  const srv = http.createServer(handleRequest);
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const client = new ClientSession(baseUrl);
+    const health = await client.req('/api/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.json.mode, 'vercel');
+    assert.equal(health.json.ok, true);
+
+    const su = await client.req('/api/auth/team-signup', {
+      method: 'POST',
+      body: { name: 'Vercel Strikers', pin: '4321', confirmPin: '4321' }
+    });
+    assert.equal(su.status, 201);
+    const st = await client.req('/api/state');
+    assert.equal(st.status, 200);
+    assert.equal(st.json.myTeam.name, 'Vercel Strikers');
+  } finally {
+    srv.close();
+    await db.close();
   }
 });
