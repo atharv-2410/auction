@@ -406,6 +406,14 @@ test('Vercel serverless handler mode works cleanly for health, teams, signup, an
     const st = await client.req('/api/state');
     assert.equal(st.status, 200);
     assert.equal(st.json.myTeam.name, 'Vercel Strikers');
+
+    // Also verify Vercel rewrite path resolution (?__path=...)
+    const rwHealth = await client.req('/api/server?__path=health');
+    assert.equal(rwHealth.status, 200);
+    assert.equal(rwHealth.json.ok, true);
+    const rwState = await client.req('/api/server?__path=state');
+    assert.equal(rwState.status, 200);
+    assert.equal(rwState.json.myTeam.name, 'Vercel Strikers');
   } finally {
     srv.close();
     await db.close();

@@ -155,7 +155,11 @@ function createAppHandler(options = {}) {
 
   async function handleRequest(req, res) {
     const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-    const pathname = urlObj.pathname;
+    let pathname = urlObj.pathname;
+    if (urlObj.searchParams.has('__path')) {
+      const sub = String(urlObj.searchParams.get('__path') || '').replace(/^\/+/, '');
+      pathname = sub ? `/api/${sub}` : '/api';
+    }
     const method = req.method || 'GET';
 
     try {

@@ -31,7 +31,7 @@ npm test
 ## Production Deployment
 
 ### Option 1: Vercel (Serverless + Managed Postgres)
-This repository is Vercel-ready via [`vercel.json`](./vercel.json) (`outputDirectory: "public"` + [`api/index.js`](./api/index.js) serverless router):
+This repository is Vercel-ready via [`vercel.json`](./vercel.json) (`outputDirectory: "public"` + [`api/server.js`](./api/server.js) serverless router):
 1. Import the GitHub repo in the [Vercel Dashboard](https://vercel.com/new) (Framework Preset: **Other**).
 2. Add a **Neon Postgres** (or any Postgres) database from **Vercel Marketplace Storage** so `DATABASE_URL` / `DATABASE_URL_POOLED` / `POSTGRES_URL` is configured across all serverless invocations.
 3. Set `ADMIN_PIN` in Project **Environment Variables** (e.g., a 6-digit PIN).

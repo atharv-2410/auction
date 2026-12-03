@@ -160,6 +160,11 @@ async function migrate(db) {
 
   if (!applied.has(1)) {
     await db.transaction(async (tx) => {
+      if (tx.isPostgres) {
+        await tx.exec('SELECT pg_advisory_xact_lock(918273645)');
+      }
+      const recheck = await tx.get('SELECT 1 FROM schema_migrations WHERE version = 1');
+      if (recheck) return;
       await tx.exec(`
         CREATE TABLE IF NOT EXISTS auctions (
           id TEXT PRIMARY KEY,
@@ -344,6 +349,9 @@ async function seedIfEmpty(db, targetPath) {
   if (!existingAuction) {
     const auctionId = uid('auc_');
     await db.transaction(async (tx) => {
+      if (tx.isPostgres) {
+        await tx.exec('SELECT pg_advisory_xact_lock(918273646)');
+      }
       const checkAgain = await tx.get('SELECT id FROM auctions WHERE is_active = 1 LIMIT 1');
       if (checkAgain) return;
 
