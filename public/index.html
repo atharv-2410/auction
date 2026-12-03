@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Player Auction Desk — Team Portal</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <div>
+        <h1 id="page-title">Player Auction Desk</h1>
+        <p class="sub" id="headsub">Connecting to auction server…</p>
+      </div>
+      <nav class="navlinks" aria-label="Views">
+        <span class="chip good" id="active-team-pill" hidden></span>
+        <span class="chip" id="conn-chip">Connecting…</span>
+        <a class="btn sm" href="/display">Live Display</a>
+        <a class="btn sm" href="/admin">Admin</a>
+        <button type="button" class="btn sm bad" id="logout-btn" hidden>Switch Team / Log Out</button>
+      </nav>
+    </header>
+
+    <main id="app"></main>
+  </div>
+
+  <dialog id="pin-dialog" closedby="any" aria-labelledby="pin-dialog-title">
+    <h1 id="pin-dialog-title" style="font-size:1.25rem">Enter Team PIN</h1>
+    <p class="hint" id="pin-dialog-sub"></p>
+    <form id="pin-form" style="display:flex;flex-direction:column;gap:12px">
+      <label class="f">Team PIN
+        <input id="pin-input" type="password" inputmode="numeric" autocomplete="one-time-code" placeholder="Enter PIN" required autofocus>
+      </label>
+      <p class="err" id="pin-err" hidden></p>
+      <div class="row between">
+        <button type="button" class="btn" id="pin-cancel">Cancel</button>
+        <button type="submit" class="btn pri" id="pin-submit">Unlock Dashboard</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" hidden></div>
+  <script src="/shared.js"></script>
+  <script>
+    (function () {
+      var app = document.getElementById('app');
+      var headsub = document.getElementById('headsub');
+      var pageTitle = document.getElementById('page-title');
+      var activeTeamPill = document.getElementById('active-team-pill');
+      var connChip = document.getElementById('conn-chip');
+      var logoutBtn = document.getElementById('logout-btn');
+      var pinDialog = document.getElementById('pin-dialog');
+      var pinTitle = document.getElementById('pin-dialog-title');
+      var pinSub = document.getElementById('pin-dialog-sub');
+      var pinForm = document.getElementById('pin-form');
+      var pinInput = document.getElementById('pin-input');
+      var pinErr = document.getElementById('pin-err');
+      var pinCancel = document.getElementById('pin-cancel');
+      var pinSubmit = document.getElementById('pin-submit');
+
+      var latestState = null;
+      var selectedTeam = null;
+      var lastBidAmount = null;
+      var activeTab = 'bid';
+      var authMode = 'login';
+      var authError = '';
+      var placingBid = false;
+
+      PAD.initDialogFallback();
+
+      function setConn(status) {
+        connChip.textContent = status === 'live' ? 'Live' : 'Reconnecting…';
+        connChip.className = 'chip ' + (status === 'live' ? 'live' : 'warn');
+      }
+
+      function renderSelection(st) {
+        logoutBtn.hidden = true;
+        activeTeamPill.hidden = true;
+        activeTeamPill.textContent = '';
+        pageTitle.textContent = st.auction.title || 'Player Auction Desk';
+        headsub.textContent = 'Log in with your team PIN or sign up a new team · ' +
+          st.teams.length + ' teams · ' + st.auction.counts.sold + '/' + st.auction.counts.total + ' players sold';
+
+        var teamOpts = st.teams.map(function (t) {
+          return '<option value="' + PAD.esc(t.id) + '">' + PAD.esc(t.name) + ' (' + PAD.fmt(t.remainingPurse, st.auction) + ' left)</option>';
+        }).join('');
+
+        var cards = st.teams.map(function (t) {
+          return '<button type="button" class="tselect" style="border-top-color:' + PAD.tcolor(t.colorIndex) + '" data-pick-team="' + PAD.esc(t.id) + '">' +
+            '<div class="row">' + PAD.renderTeamAvatar(t) +
+              '<div style="min-width:0"><div style="font-family:var(--font-d);font-weight:700;font-size:1.05rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + PAD.esc(t.name) + '</div>' +
+              '<span class="hint">' + t.squadCount + '/' + st.auction.maxSquad + ' players</span></div></div>' +
+            '<div class="row between" style="width:100%"><span class="hint">Remaining</span><b>' + PAD.fmt(t.remainingPurse, st.auction) + '</b></div>' +
+          '</button>';
+        }).join('');
+
+        var adminBanner = st.role === 'admin'
+          ? '<div class="panel"><div class="row between"><span>You are signed in as <b>Administrator</b>. Logging in or signing up as a team below will switch this browser to that team.</span><a class="btn pri sm" href="/admin">Open Admin Desk</a></div></div>'
+          : '';
+
+        var authTabs = '<nav class="tabs" role="tablist">' +
+          '<button type="button" class="tab" role="tab" data-auth-mode="login" aria-selected="' + (authMode === 'login') + '">Team Login</button>' +
+          '<button type="button" class="tab" role="tab" data-auth-mode="signup" aria-selected="' + (authMode === 'signup') + '">Team Sign Up</button>' +
+        '</nav>';
+
+        var authBody = '';
+        if (authMode === 'login') {
+          authBody = '<form class="panel" id="inline-login-form">' +
+            '<h2>Team Login</h2>' +
+            '<p class="hint">Choose your team and enter its PIN to open your private bidding dashboard. Your team name will appear once signed in.</p>' +
+            '<div class="grid2">' +
+              '<label class="f">Select Team<select id="login-team-select" required><option value="">Choose team…</option>' + teamOpts + '</select></label>' +
+              '<label class="f">Team PIN<input id="login-pin-input" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Enter 4–10 digit PIN" required></label>' +
+            '</div>' +
+            (authError ? '<p class="err" role="alert">' + PAD.esc(authError) + '</p>' : '') +
+            '<div class="row between"><span class="hint">Or tap any team card below for quick PIN entry.</span><button type="submit" class="btn pri" id="inline-login-btn">Log In</button></div>' +
+          '</form>' +
+          '<div class="panel"><h2>Registered Teams (' + st.teams.length + ')</h2>' +
+            '<div class="teamcards">' + cards + '</div>' +
+          '</div>';
+        } else {
+          var colorOpts = Array.from({ length: 12 }, function (_, i) {
+            return '<option value="' + i + '">Color ' + (i + 1) + '</option>';
+          }).join('');
+          authBody = '<form class="panel" id="signup-form">' +
+            '<h2>Register & Sign Up a New Team</h2>' +
+            '<p class="hint">Create a unique team name and PIN. You will be signed in immediately with your team name displayed on the auction dashboard (starting purse: ' + PAD.fmt(st.auction.purse, st.auction) + ').</p>' +
+            '<div class="grid2">' +
+              '<label class="f">Team Name<input id="su-name" type="text" minlength="2" maxlength="40" placeholder="e.g. Mumbai Mavericks" required></label>' +
+              '<label class="f">Short Code (optional)<input id="su-code" type="text" maxlength="4" placeholder="e.g. MM"></label>' +
+              '<label class="f">Create Team PIN (4–10 digits)<input id="su-pin" type="password" inputmode="numeric" minlength="4" maxlength="10" pattern="\\d{4,10}" placeholder="e.g. 2468" required></label>' +
+              '<label class="f">Confirm PIN<input id="su-pin2" type="password" inputmode="numeric" minlength="4" maxlength="10" pattern="\\d{4,10}" placeholder="Re-enter PIN" required></label>' +
+              '<label class="f">Team Color<select id="su-color">' + colorOpts + '</select></label>' +
+            '</div>' +
+            (authError ? '<p class="err" role="alert">' + PAD.esc(authError) + '</p>' : '') +
+            '<div class="row between"><span class="hint">PINs are hashed securely on the server.</span><button type="submit" class="btn pri" id="signup-btn">Sign Up & Join Auction</button></div>' +
+          '</form>';
+        }
+
+        app.innerHTML = adminBanner + '<div id="auth-panel" style="display:flex;flex-direction:column;gap:16px">' + authTabs + authBody + '</div>';
+      }
+
+      function renderTeamDashboard(st) {
+        var mt = st.myTeam;
+        var s = st.auction;
+        var lot = st.currentLot;
+        var clockOffset = sync.getClockOffset();
+
+        logoutBtn.hidden = false;
+        activeTeamPill.hidden = false;
+        activeTeamPill.textContent = 'Team: ' + mt.name;
+        pageTitle.textContent = mt.name;
+        headsub.textContent = s.title + ' · Signed in as ' + mt.name + ' · ' +
+          s.status.toUpperCase() + ' · Bidding: ' + s.biddingStatus.toUpperCase();
+
+        var tabBar = '<nav class="tabs" role="tablist">' +
+          [['bid', 'Live Bidding'], ['squad', 'My Squad (' + mt.squadCount + ')'], ['history', 'My Bids (' + mt.myBids.length + ')'], ['standings', 'Standings & Analysis']].map(function (t) {
+            return '<button type="button" class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (activeTab === t[0]) + '">' + t[1] + '</button>';
+          }).join('') +
+        '</nav>';
+
+        var kpis = '<div class="kpis">' +
+          '<div class="kpi" style="border-top:4px solid ' + PAD.tcolor(mt.colorIndex) + '"><div class="row">' + PAD.renderTeamAvatar(mt) + '<div><span class="hint">Team</span><div style="font-weight:700">' + PAD.esc(mt.name) + '</div></div></div></div>' +
+          '<div class="kpi"><span class="hint">Initial Purse</span><div class="val">' + PAD.fmt(mt.initialPurse, s) + '</div></div>' +
+          '<div class="kpi"><span class="hint">Remaining Purse</span><div class="val" style="color:var(--accent)">' + PAD.fmt(mt.remainingPurse, s) + '</div></div>' +
+          '<div class="kpi"><span class="hint">Total Expenditure</span><div class="val">' + PAD.fmt(mt.spent, s) + '</div></div>' +
+          '<div class="kpi"><span class="hint">Purchased Players</span><div class="val">' + mt.squadCount + ' / ' + mt.maxSquad + '</div></div>' +
+        '</div>';
+
+        var body = '';
+        if (activeTab === 'bid') {
+          var stageHtml = '';
+          if (lot && lot.player) {
+            var p = lot.player;
+            var isLeading = lot.highestTeamId === mt.id;
+            var nextLabel = PAD.fmt(lot.nextValidBid, s);
+            var btnDisabled = !mt.canBid || placingBid;
+            var btnText = placingBid
+              ? 'Placing Bid…'
+              : (isLeading ? 'Leading at ' + PAD.fmt(lot.currentBid, s) : (mt.canBid ? 'PLACE BID · ' + nextLabel : mt.bidBlockReason));
+
+            stageHtml = '<div class="stage"><div class="card">' +
+              '<div class="row between"><div class="row"><span class="chip">' + PAD.esc(p.role || 'Player') + '</span><span class="chip">Rank #' + p.rank + ' · ' + p.rating + '/100</span></div>' +
+                PAD.renderTimerHtml(st.timer, clockOffset) + '</div>' +
+              '<div class="row" style="gap:14px">' + PAD.renderAvatar(p.name, p.imageUrl, 0, false) +
+                '<div><div class="pname">' + PAD.esc(p.name) + '</div><div class="hint">Base price ' + PAD.fmt(p.basePrice, s) + ' · Lot #' + lot.lotNumber + '</div></div></div>' +
+              '<div class="row between" style="align-items:flex-end">' +
+                '<div><div class="hint">' + (lot.highestTeamId ? 'Current Highest Bid' : 'Opening Bid') + '</div>' +
+                '<div class="bidnum" id="bidnum">' + (lot.highestTeamId ? PAD.fmt(lot.currentBid, s) : '—') + '</div>' +
+                '<div style="font-weight:600">' + (lot.highestTeamId ? (isLeading ? 'You (' + PAD.esc(mt.name) + ') lead!' : PAD.esc(lot.highestTeamName)) : 'Starts at ' + PAD.fmt(p.basePrice, s)) + '</div></div>' +
+                '<div style="text-align:right"><span class="hint">Next valid bid</span><div style="font-family:var(--font-d);font-weight:700;font-size:1.3rem">' + nextLabel + '</div></div>' +
+              '</div>' +
+              '<button type="button" class="btn bidcta" id="place-bid-btn"' + (btnDisabled ? ' disabled' : '') + '>' + PAD.esc(btnText) + '</button>' +
+              '<div class="hint">' + (mt.canBid ? 'Bid is validated atomically on the server using your remaining purse.' : PAD.esc(mt.bidBlockReason)) + '</div>' +
+            '</div>';
+
+            var hist = st.lotBids.map(function (b) {
+              return '<li><span><span class="dot" style="margin-right:6px;background:' + PAD.tcolor(b.teamColorIndex) + '"></span>' +
+                PAD.esc(b.teamName) + (b.teamId === mt.id ? ' <span class="chip good">You</span>' : '') +
+                '</span><b>' + PAD.fmt(b.amount, s) + '</b></li>';
+            }).join('');
+
+            stageHtml += '<div class="panel"><h3>Current Lot Activity</h3>' +
+              (hist ? '<ul class="plain">' + hist + '</ul>' : '<div class="hint">No bids placed on this player yet.</div>') +
+              '<h3>Recent Auction Events</h3>' +
+              (st.recentEvents.length
+                ? '<ul class="plain">' + st.recentEvents.slice(0, 6).map(function (e) { return '<li><span class="hint">' + PAD.esc(e.message) + '</span></li>'; }).join('') + '</ul>'
+                : '<div class="hint">Waiting for administrator actions…</div>') +
+              '</div></div>';
+          } else {
+            var banner = '';
+            if (st.lastClosedLot && (st.lastClosedLot.status === 'sold' || st.lastClosedLot.status === 'unsold')) {
+              var lc = st.lastClosedLot;
+              banner = '<div class="sold-banner ' + (lc.status === 'unsold' ? 'unsold' : '') + '">' +
+                '<span class="chip ' + lc.status + '">' + lc.status.toUpperCase() + '</span>' +
+                '<h2>' + PAD.esc(lc.playerName) + '</h2>' +
+                '<p class="sub">' + (lc.status === 'sold' ? 'Sold to ' + PAD.esc(lc.teamName) + ' for ' + PAD.fmt(lc.price, s) : 'Went unsold') + '</p></div>';
+            }
+            stageHtml = banner + '<div class="panel"><h2>' + (s.counts.pending ? 'Waiting for Administrator' : 'Auction Pool Complete') + '</h2>' +
+              '<p class="hint">Auction status: <b>' + PAD.esc(s.status.toUpperCase()) + '</b> · ' + s.counts.pending + ' pending · ' + s.counts.sold + ' sold · ' + s.counts.unsold + ' unsold</p>' +
+              PAD.renderTimerHtml(st.timer, clockOffset) +
+              (st.recentEvents.length ? '<h3>Recent Activity</h3><ul class="plain">' + st.recentEvents.slice(0, 6).map(function (e) { return '<li><span class="hint">' + PAD.esc(e.message) + '</span></li>'; }).join('') + '</ul>' : '') +
+              '</div>';
+          }
+          body = stageHtml;
+        } else if (activeTab === 'squad') {
+          body = '<div class="panel"><h2>' + PAD.esc(mt.name) + ' Squad (' + mt.squadCount + '/' + mt.maxSquad + ')</h2>' +
+            (mt.squad.length
+              ? '<div class="tablewrap"><table><thead><tr><th>Rank</th><th>Player</th><th>Role</th><th class="num">Rating</th><th class="num">Price Paid</th></tr></thead><tbody>' +
+                mt.squad.map(function (p) {
+                  return '<tr><td class="num">#' + p.rank + '</td><td>' + PAD.esc(p.name) + '</td><td>' + PAD.esc(p.role || '—') + '</td><td class="num">' + p.rating + '</td><td class="num"><b>' + PAD.fmt(p.price, s) + '</b></td></tr>';
+                }).join('') +
+                '</tbody></table></div>'
+              : '<div class="empty">No players purchased yet.</div>') +
+            '</div>';
+        } else if (activeTab === 'history') {
+          body = '<div class="panel"><h2>' + PAD.esc(mt.name) + ' Private Bidding History</h2>' +
+            (mt.myBids.length
+              ? '<div class="tablewrap"><table><thead><tr><th>Time</th><th>Player</th><th class="num">Bid Amount</th><th>Lot Outcome</th></tr></thead><tbody>' +
+                mt.myBids.map(function (b) {
+                  var statusTxt = b.lotStatus === 'sold' && b.lotHighestTeamId === mt.id ? 'Won lot' : b.lotStatus;
+                  return '<tr><td class="hint">' + new Date(b.createdAt).toLocaleTimeString() + '</td><td>' + PAD.esc(b.playerName) + '</td><td class="num"><b>' + PAD.fmt(b.amount, s) + '</b></td><td><span class="chip">' + PAD.esc(statusTxt) + '</span></td></tr>';
+                }).join('') +
+                '</tbody></table></div>'
+              : '<div class="empty">You have not placed any bids yet.</div>') +
+            '</div>';
+        } else if (activeTab === 'standings') {
+          body = PAD.renderAnalysisHtml(st.analysis, s, { hidePlayerRankings: true });
+        }
+
+        app.innerHTML = tabBar + kpis + body;
+        PAD.bindSortableTables(app);
+
+        if (lot && lastBidAmount !== lot.currentBid) {
+          lastBidAmount = lot.currentBid;
+          var bn = document.getElementById('bidnum');
+          if (bn) {
+            bn.classList.add('bump');
+            setTimeout(function () { bn.classList.remove('bump'); }, 160);
+          }
+        }
+      }
+
+      function render() {
+        if (!latestState) return;
+        if (latestState.role === 'team' && latestState.myTeam) {
+          renderTeamDashboard(latestState);
+        } else {
+          renderSelection(latestState);
+        }
+      }
+
+      app.addEventListener('click', async function (e) {
+        var authModeBtn = e.target.closest('[data-auth-mode]');
+        if (authModeBtn) {
+          authMode = authModeBtn.getAttribute('data-auth-mode');
+          authError = '';
+          render();
+          return;
+        }
+
+        var pickBtn = e.target.closest('[data-pick-team]');
+        if (pickBtn && latestState) {
+          var tid = pickBtn.getAttribute('data-pick-team');
+          selectedTeam = latestState.teams.find(function (t) { return t.id === tid; });
+          if (!selectedTeam) return;
+          pinTitle.textContent = 'Sign in to ' + selectedTeam.name;
+          pinSub.textContent = 'Enter your team PIN to access ' + selectedTeam.name + '\'s private bidding dashboard.';
+          pinInput.value = '';
+          pinErr.hidden = true;
+          pinDialog.showModal();
+          pinInput.focus();
+          return;
+        }
+
+        var tabBtn = e.target.closest('[data-tab]');
+        if (tabBtn) {
+          activeTab = tabBtn.getAttribute('data-tab');
+          render();
+          return;
+        }
+
+        var bidBtn = e.target.closest('#place-bid-btn');
+        if (bidBtn && latestState && latestState.currentLot && !placingBid) {
+          placingBid = true;
+          render();
+          try {
+            var res = await PAD.api('/api/bids', {
+              method: 'POST',
+              body: { expectedBid: latestState.currentLot.currentBid }
+            });
+            if (res.state) latestState = res.state;
+            PAD.toast('Bid accepted: ' + PAD.fmt(res.bid.amount, latestState.auction));
+          } catch (err) {
+            if (err.data && err.data.state) latestState = err.data.state;
+            PAD.toast(err.message || 'Bid rejected');
+          } finally {
+            placingBid = false;
+            render();
+          }
+        }
+      });
+
+      app.addEventListener('submit', async function (e) {
+        if (e.target.id === 'inline-login-form') {
+          e.preventDefault();
+          var selEl = document.getElementById('login-team-select');
+          var pinEl = document.getElementById('login-pin-input');
+          var btn = document.getElementById('inline-login-btn');
+          var teamId = selEl ? selEl.value : '';
+          var pin = pinEl ? pinEl.value : '';
+          authError = '';
+          if (btn) btn.disabled = true;
+          try {
+            var res = await PAD.api('/api/auth/team-login', {
+              method: 'POST',
+              body: { teamId: teamId, pin: pin }
+            });
+            sync.reconnect();
+            await sync.refresh();
+            PAD.toast('Signed in as ' + res.teamName);
+          } catch (err) {
+            authError = err.message || 'Invalid team PIN';
+            render();
+          } finally {
+            if (btn) btn.disabled = false;
+          }
+        } else if (e.target.id === 'signup-form') {
+          e.preventDefault();
+          var nameEl = document.getElementById('su-name');
+          var codeEl = document.getElementById('su-code');
+          var pin1El = document.getElementById('su-pin');
+          var pin2El = document.getElementById('su-pin2');
+          var colorEl = document.getElementById('su-color');
+          var sBtn = document.getElementById('signup-btn');
+          authError = '';
+          if (pin1El.value !== pin2El.value) {
+            authError = 'PIN and Confirm PIN do not match';
+            render();
+            return;
+          }
+          if (sBtn) sBtn.disabled = true;
+          try {
+            var suRes = await PAD.api('/api/auth/team-signup', {
+              method: 'POST',
+              body: {
+                name: nameEl.value,
+                shortCode: codeEl.value,
+                pin: pin1El.value,
+                confirmPin: pin2El.value,
+                colorIndex: colorEl.value
+              }
+            });
+            sync.reconnect();
+            await sync.refresh();
+            PAD.toast('Welcome, ' + suRes.teamName + '!');
+          } catch (err) {
+            authError = err.message || 'Sign up failed';
+            render();
+          } finally {
+            if (sBtn) sBtn.disabled = false;
+          }
+        }
+      });
+
+      pinCancel.addEventListener('click', function () {
+        pinDialog.close();
+      });
+
+      pinForm.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        if (!selectedTeam) return;
+        pinErr.hidden = true;
+        pinSubmit.disabled = true;
+        try {
+          await PAD.api('/api/auth/team-login', {
+            method: 'POST',
+            body: { teamId: selectedTeam.id, pin: pinInput.value }
+          });
+          pinDialog.close();
+          sync.reconnect();
+          await sync.refresh();
+          PAD.toast('Signed in as ' + selectedTeam.name);
+        } catch (err) {
+          pinErr.textContent = err.message || 'Authentication failed';
+          pinErr.hidden = false;
+          pinInput.select();
+        } finally {
+          pinSubmit.disabled = false;
+        }
+      });
+
+      logoutBtn.addEventListener('click', async function () {
+        await PAD.api('/api/auth/logout', { method: 'POST', body: {} });
+        activeTab = 'bid';
+        authMode = 'login';
+        authError = '';
+        sync.reconnect();
+        await sync.refresh();
+        PAD.toast('Signed out — ready for next team');
+      });
+
+      var sync = PAD.createRealtimeSync(function (st) {
+        latestState = st;
+        var activeEl = document.activeElement;
+        var authPanel = document.getElementById('auth-panel');
+        if (st.role !== 'team' && ((authPanel && activeEl && authPanel.contains(activeEl) && /^(INPUT|SELECT|TEXTAREA)$/.test(activeEl.tagName)) || pinDialog.open)) {
+          return;
+        }
+        render();
+      }, setConn);
+
+      setInterval(function () {
+        if (!latestState) return;
+        var box = document.querySelector('[data-timer-box]');
+        if (box) {
+          box.outerHTML = PAD.renderTimerHtml(latestState.timer, sync.getClockOffset());
+        }
+      }, 200);
+    })();
+  </script>
+</body>
+</html>

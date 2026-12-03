@@ -1,3 +1,10 @@
 .vercel
 node_modules
 .DS_Store
+data/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.local
+.initial-pins.txt

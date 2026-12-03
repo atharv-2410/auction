@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Player Auction Desk — Admin Control</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <div>
+        <h1>Admin Control Desk</h1>
+        <p class="sub" id="headsub">Connecting…</p>
+      </div>
+      <nav class="navlinks" aria-label="Views">
+        <span class="chip" id="conn-chip">Connecting…</span>
+        <a class="btn sm" href="/">Team Portal</a>
+        <a class="btn sm" href="/display" target="_blank" rel="noopener">Live Display</a>
+        <button type="button" class="btn sm bad" id="logout-btn" hidden>Log Out</button>
+      </nav>
+    </header>
+    <main id="app"></main>
+  </div>
+
+  <dialog id="secret-dialog" closedby="any" aria-labelledby="secret-title">
+    <h1 id="secret-title" style="font-size:1.2rem">Generated Team PIN</h1>
+    <p class="hint" id="secret-sub">Share this PIN securely with the team. It is stored hashed and will not be shown again.</p>
+    <div class="panel" style="align-items:center;text-align:center">
+      <div class="bidnum" id="secret-pin" style="font-size:2.2rem"></div>
+    </div>
+    <div class="row between">
+      <button type="button" class="btn" id="secret-copy">Copy PIN</button>
+      <button type="button" class="btn pri" id="secret-close">Done</button>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" hidden></div>
+  <script src="/shared.js"></script>
+  <script>
+    (function () {
+      var app = document.getElementById('app');
+      var headsub = document.getElementById('headsub');
+      var connChip = document.getElementById('conn-chip');
+      var logoutBtn = document.getElementById('logout-btn');
+      var secretDialog = document.getElementById('secret-dialog');
+      var secretTitle = document.getElementById('secret-title');
+      var secretPin = document.getElementById('secret-pin');
+
+      var latestState = null;
+      var view = 'live';
+      var filter = 'all';
+      var csvText = '';
+      var analysisCsvText = '';
+      var authErr = '';
+
+      PAD.initDialogFallback();
+
+      function setConn(status) {
+        connChip.textContent = status === 'live' ? 'Live' : 'Reconnecting…';
+        connChip.className = 'chip ' + (status === 'live' ? 'live' : 'warn');
+      }
+
+      function showGeneratedPin(teamName, pin) {
+        secretTitle.textContent = 'New PIN for ' + teamName;
+        secretPin.textContent = pin;
+        secretDialog.showModal();
+      }
+
+      document.getElementById('secret-close').addEventListener('click', function () { secretDialog.close(); });
+      document.getElementById('secret-copy').addEventListener('click', function () {
+        if (navigator.clipboard) {
+          navigator.clipboard.writeText(secretPin.textContent).then(function () { PAD.toast('PIN copied'); });
+        }
+      });
+
+      function renderLogin() {
+        logoutBtn.hidden = true;
+        headsub.textContent = 'Administrator authentication required';
+        app.innerHTML = '<div class="panel" style="max-width:440px;margin:24px auto">' +
+          '<h2>Sign In as Administrator</h2>' +
+          '<p class="hint">Enter the administrator PIN to manage teams, generate team PINs, control bidding, and declare SOLD/UNSOLD.</p>' +
+          '<form id="admin-login-form" style="display:flex;flex-direction:column;gap:12px">' +
+            '<label class="f">Admin PIN<input id="admin-pin-input" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Enter Admin PIN" required autofocus></label>' +
+            (authErr ? '<p class="err">' + PAD.esc(authErr) + '</p>' : '') +
+            '<button type="submit" class="btn pri">Unlock Admin Desk</button>' +
+          '</form></div>';
+      }
+
+      function renderLiveTab(st) {
+        var s = st.auction;
+        var lot = st.currentLot;
+        var clockOffset = sync.getClockOffset();
+        var pendingPlayers = (st.players || []).filter(function (p) { return p.status === 'pending' || p.status === 'unsold' || p.status === 'skipped'; });
+        var opts = pendingPlayers.map(function (p) {
+          return '<option value="' + PAD.esc(p.id) + '">' + PAD.esc(p.name) + ' (' + PAD.esc(p.role || '—') + ', ' + PAD.fmt(p.basePrice, s) + ', #' + p.rank + ' · ' + p.status + ')</option>';
+        }).join('');
+
+        var lifecyclePanel = '<div class="panel"><div class="row between"><h2>Auction Lifecycle & Timer</h2>' +
+          '<div class="row"><span class="chip ' + s.status + '">Auction: ' + s.status.toUpperCase() + '</span><span class="chip ' + s.biddingStatus + '">Bidding: ' + s.biddingStatus.toUpperCase() + '</span></div></div>' +
+          '<div class="row">' +
+            '<button type="button" class="btn pri" data-lifecycle="start_auction"' + (s.status === 'live' ? ' disabled' : '') + '>Start Auction</button>' +
+            '<button type="button" class="btn" data-lifecycle="pause_auction"' + (s.status !== 'live' ? ' disabled' : '') + '>Pause Auction</button>' +
+            '<button type="button" class="btn pri" data-lifecycle="resume_auction"' + (s.status !== 'paused' ? ' disabled' : '') + '>Resume Auction</button>' +
+          '</div>' +
+          '<div class="row between" style="border-top:1px solid var(--line);padding-top:12px">' +
+            '<div class="row">' + PAD.renderTimerHtml(st.timer, clockOffset) + '</div>' +
+            '<div class="row">' +
+              '<button type="button" class="btn pri sm" data-timer="start">Start Timer</button>' +
+              '<button type="button" class="btn sm" data-timer="pause">Pause Timer</button>' +
+              '<button type="button" class="btn sm" data-timer="resume">Resume Timer</button>' +
+              '<button type="button" class="btn sm" data-timer="reset">Reset Timer</button>' +
+            '</div>' +
+          '</div></div>';
+
+        var stagePanel = '';
+        if (lot && lot.player) {
+          var p = lot.player;
+          var hasBid = Boolean(lot.highestTeamId);
+          var bidsHtml = st.lotBids.map(function (b) {
+            return '<li><span><span class="dot" style="margin-right:6px;background:' + PAD.tcolor(b.teamColorIndex) + '"></span>' +
+              PAD.esc(b.teamName) + '</span><b>' + PAD.fmt(b.amount, s) + '</b></li>';
+          }).join('');
+
+          stagePanel = '<div class="stage"><div class="card">' +
+            '<div class="row between"><div class="row"><span class="chip">' + PAD.esc(p.role || 'Player') + '</span><span class="chip">Rank #' + p.rank + ' · ' + p.rating + '/100</span></div><span class="hint">Lot #' + lot.lotNumber + '</span></div>' +
+            '<div class="row" style="gap:14px">' + PAD.renderAvatar(p.name, p.imageUrl, 0, false) +
+              '<div><div class="pname">' + PAD.esc(p.name) + '</div><div class="hint">Base ' + PAD.fmt(p.basePrice, s) + ' · Next ' + PAD.fmt(lot.nextValidBid, s) + '</div></div></div>' +
+            '<div><div class="hint">' + (hasBid ? 'Highest Bid' : 'No bids yet') + '</div>' +
+              '<div class="bidnum">' + (hasBid ? PAD.fmt(lot.currentBid, s) : '—') + '</div>' +
+              '<div style="font-weight:600">' + (hasBid ? PAD.esc(lot.highestTeamName) : 'Opening at ' + PAD.fmt(p.basePrice, s)) + '</div></div>' +
+            '<div class="row">' +
+              '<button type="button" class="btn pri" data-lifecycle="start_bidding"' + (s.biddingStatus === 'open' ? ' disabled' : '') + '>Start Bidding</button>' +
+              '<button type="button" class="btn" data-lifecycle="pause_bidding"' + (s.biddingStatus !== 'open' ? ' disabled' : '') + '>Pause Bidding</button>' +
+              '<button type="button" class="btn" data-lifecycle="resume_bidding"' + (s.biddingStatus !== 'paused' ? ' disabled' : '') + '>Resume Bidding</button>' +
+              '<button type="button" class="btn" data-lifecycle="close_bidding"' + (s.biddingStatus === 'closed' || s.biddingStatus === 'idle' ? ' disabled' : '') + '>Close Bidding</button>' +
+            '</div>' +
+            '<div class="row" style="border-top:1px solid var(--line);padding-top:10px">' +
+              '<button type="button" class="btn pri" data-resolve="sold"' + (hasBid ? '' : ' disabled') + '>Declare SOLD' + (hasBid ? ' to ' + PAD.esc(lot.highestTeamName) : '') + '</button>' +
+              '<button type="button" class="btn bad" data-resolve="unsold">Declare UNSOLD</button>' +
+              '<button type="button" class="btn" data-resolve="skipped">Skip Player</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="panel"><h3>Current Lot Bids</h3>' +
+            (bidsHtml ? '<ul class="plain">' + bidsHtml + '</ul>' : '<div class="hint">No bids yet. Click Start Bidding to open to teams.</div>') +
+            '<h3>Recent Events</h3>' +
+            '<ul class="plain">' + st.recentEvents.slice(0, 6).map(function (e) { return '<li><span class="hint">' + PAD.esc(e.message) + '</span></li>'; }).join('') + '</ul>' +
+          '</div></div>';
+        } else {
+          stagePanel = '<div class="panel"><h2>Select Next Player</h2>' +
+            '<p class="hint">' + s.counts.pending + ' pending · ' + s.counts.sold + ' sold · ' + s.counts.unsold + ' unsold · ' + s.counts.skipped + ' skipped</p>' +
+            '<div class="row">' +
+              '<button type="button" class="btn pri" data-select-next="0"' + (s.counts.pending ? '' : ' disabled') + '>Bring Up Next Player</button>' +
+              '<button type="button" class="btn" data-select-next="1"' + (s.counts.pending ? '' : ' disabled') + '>Bring Up & Open Bidding</button>' +
+              ((s.counts.unsold + s.counts.skipped) > 0 ? '<button type="button" class="btn" data-action="requeue">Requeue Unsold / Skipped</button>' : '') +
+            '</div>' +
+            (pendingPlayers.length
+              ? '<div class="row"><label class="f" style="flex:1 1 260px">Or pick a specific player<select id="pick-player"><option value="">Choose player…</option>' + opts + '</select></label>' +
+                '<button type="button" class="btn" style="align-self:flex-end" data-pick-selected="0">Select Player</button>' +
+                '<button type="button" class="btn pri" style="align-self:flex-end" data-pick-selected="1">Select & Open Bidding</button></div>'
+              : '') +
+          '</div>';
+        }
+
+        return lifecyclePanel + stagePanel;
+      }
+
+      function renderSetupTab(st) {
+        var s = st.auction;
+        var teamsHtml = st.teams.map(function (t) {
+          return '<div class="panel" style="padding:12px;gap:10px">' +
+            '<div class="row between"><div class="row">' + PAD.renderTeamAvatar(t) + '<b>' + PAD.esc(t.name) + '</b><span class="hint">Purse: ' + PAD.fmt(t.initialPurse, s) + '</span></div>' +
+              '<div class="row">' +
+                '<button type="button" class="btn sm pri" data-gen-pin="' + PAD.esc(t.id) + '" data-tname="' + PAD.esc(t.name) + '">Generate PIN</button>' +
+                '<button type="button" class="btn sm bad" data-del-team="' + PAD.esc(t.id) + '">Remove</button>' +
+              '</div></div>' +
+            '<div class="grid3">' +
+              '<label class="f">Name<input type="text" value="' + PAD.esc(t.name) + '" data-team-field="name" data-tid="' + PAD.esc(t.id) + '"></label>' +
+              '<label class="f">Code<input type="text" maxlength="4" value="' + PAD.esc(t.shortCode) + '" data-team-field="shortCode" data-tid="' + PAD.esc(t.id) + '"></label>' +
+              '<label class="f">Initial Purse<input type="number" min="1" value="' + t.initialPurse + '" data-team-field="initialPurse" data-tid="' + PAD.esc(t.id) + '"></label>' +
+              '<label class="f">Custom PIN (4–10 digits)<div class="row"><input type="password" inputmode="numeric" placeholder="Set PIN" id="cpin-' + PAD.esc(t.id) + '" style="flex:1"><button type="button" class="btn sm" data-set-pin="' + PAD.esc(t.id) + '">Set</button></div></label>' +
+            '</div>' +
+          '</div>';
+        }).join('');
+
+        var playersList = (st.players || []).map(function (p) {
+          var locked = p.status === 'sold' || p.status === 'active';
+          return '<div class="prow">' +
+            '<input class="n" type="text" value="' + PAD.esc(p.name) + '" data-pfield="name" data-pid="' + PAD.esc(p.id) + '"' + (locked ? ' disabled' : '') + '>' +
+            '<input class="r" type="text" value="' + PAD.esc(p.role) + '" data-pfield="role" data-pid="' + PAD.esc(p.id) + '"' + (locked ? ' disabled' : '') + '>' +
+            '<input class="b" type="number" min="0" value="' + p.basePrice + '" data-pfield="basePrice" data-pid="' + PAD.esc(p.id) + '"' + (locked ? ' disabled' : '') + '>' +
+            '<input class="rat" type="number" min="1" max="100" value="' + p.rating + '" data-pfield="rating" data-pid="' + PAD.esc(p.id) + '">' +
+            '<span class="chip ' + p.status + '">' + p.status + '</span>' +
+            '<button type="button" class="btn sm bad" data-del-player="' + PAD.esc(p.id) + '"' + (locked ? ' disabled' : '') + '>Remove</button>' +
+          '</div>';
+        }).join('');
+
+        return '<form class="panel" id="settings-form"><h2>Auction Configuration</h2><div class="grid3">' +
+          '<label class="f">Auction Title<input name="title" value="' + PAD.esc(s.title) + '"></label>' +
+          '<label class="f">Currency Symbol<input name="cur" value="' + PAD.esc(s.cur) + '"></label>' +
+          '<label class="f">Unit Label<input name="unit" value="' + PAD.esc(s.unit) + '"></label>' +
+          '<label class="f">Purse per Team<input name="purse" type="number" min="1" value="' + s.purse + '"></label>' +
+          '<label class="f">Max Squad Size<input name="maxSquad" type="number" min="1" max="50" value="' + s.maxSquad + '"></label>' +
+          '<label class="f">Bid Increment<input name="increment" type="number" min="1" value="' + s.increment + '"></label>' +
+          '<label class="f">Default Base Price<input name="defaultBase" type="number" min="0" value="' + s.defaultBase + '"></label>' +
+          '<label class="f">Countdown Seconds<input name="timerDurationSec" type="number" min="5" max="600" value="' + st.timer.durationSec + '"></label>' +
+          '<label class="f">Player Order<select name="orderMode"><option value="listed"' + (s.orderMode === 'listed' ? ' selected' : '') + '>As Listed</option><option value="random"' + (s.orderMode === 'random' ? ' selected' : '') + '>Random</option></select></label>' +
+          '</div><div class="row between"><span class="hint">Ratings (1–100) are illustrative auction-game ratings.</span><button type="submit" class="btn pri">Save Rules</button></div></form>' +
+          '<div class="panel"><div class="row between"><h2>Teams & PIN Security (' + st.teams.length + ')</h2>' +
+            '<button type="button" class="btn pri" data-action="add-team">Add Team</button></div>' +
+            teamsHtml +
+          '</div>' +
+          '<div class="panel"><div class="row between"><h2>Player Pool (' + (st.players || []).length + ')</h2>' +
+            '<div class="row"><button type="button" class="btn pri" data-action="add-player">Add Player</button>' +
+            '<button type="button" class="btn" data-action="load-default">Load Default 110</button>' +
+            '<button type="button" class="btn bad" data-action="reset-auction">Start New Auction Round</button></div></div>' +
+            '<label class="f">Bulk Import (Name, Role, Base price or ₹2 Cr, Rating)<textarea id="bulk-import" placeholder="Virat Kohli, Batter, ₹2 Cr, 95"></textarea></label>' +
+            '<div><button type="button" class="btn" data-action="import-players">Add Pasted Players</button></div>' +
+            '<div class="prow-head"><span class="n">Player</span><span class="r">Role</span><span class="b">Base</span><span class="rat">Rating</span><span class="act"></span></div>' +
+            playersList +
+          '</div>' +
+          '<form class="panel" id="admin-pin-form"><h2>Admin Security</h2>' +
+            '<div class="row"><label class="f" style="flex:1 1 200px">New Admin PIN (4–12 digits)<input id="new-admin-pin" type="password" inputmode="numeric" minlength="4" maxlength="12" placeholder="Enter new Admin PIN" required></label>' +
+            '<button type="submit" class="btn" style="align-self:flex-end">Update Admin PIN</button></div>' +
+          '</form>';
+      }
+
+      function renderTeamsTab(st) {
+        var s = st.auction;
+        return '<div class="teams">' + st.teams.map(function (t) {
+          var pct = t.initialPurse > 0 ? Math.min(100, Math.round(t.spent / t.initialPurse * 100)) : 0;
+          var sq = t.squad || [];
+          return '<div class="tcard" style="border-top-color:' + PAD.tcolor(t.colorIndex) + '">' +
+            '<div class="row">' + PAD.renderTeamAvatar(t) + '<h3>' + PAD.esc(t.name) + '</h3></div>' +
+            '<div class="bar" aria-hidden="true"><i style="width:' + pct + '%"></i></div>' +
+            '<div class="row between"><span><b>' + PAD.fmt(t.remainingPurse, s) + '</b> <span class="hint">left</span></span><span class="hint">' + t.squadCount + '/' + s.maxSquad + ' players</span></div>' +
+            (sq.length ? '<ul class="plain">' + sq.map(function (p) { return '<li><span>#' + p.rank + ' ' + PAD.esc(p.name) + ' <span class="hint">' + PAD.esc(p.role) + '</span></span><b>' + PAD.fmt(p.price, s) + '</b></li>'; }).join('') + '</ul>' : '<div class="hint">No players bought yet.</div>') +
+          '</div>';
+        }).join('') + '</div>';
+      }
+
+      function renderPlayersTab(st) {
+        var s = st.auction;
+        var list = (st.players || []).filter(function (p) { return filter === 'all' || p.status === filter; });
+        var chips = ['all', 'pending', 'sold', 'unsold', 'skipped'].map(function (k) {
+          return '<button type="button" class="btn' + (filter === k ? ' pri' : '') + '" data-filter="' + k + '">' + k[0].toUpperCase() + k.slice(1) + '</button>';
+        }).join('');
+        var rows = list.map(function (p) {
+          return '<tr><td class="num" data-value="' + p.rank + '">#' + p.rank + '</td><td>' + PAD.esc(p.name) + '</td><td>' + PAD.esc(p.role) + '</td><td class="num" data-value="' + p.rating + '">' + p.rating + '</td><td class="num" data-value="' + p.basePrice + '">' + PAD.fmt(p.basePrice, s) + '</td><td><span class="chip ' + p.status + '">' + p.status + '</span></td><td>' + PAD.esc(p.teamName || '') + '</td><td class="num" data-value="' + (p.status === 'sold' ? p.soldPrice : -1) + '">' + (p.status === 'sold' ? PAD.fmt(p.soldPrice, s) : '') + '</td></tr>';
+        }).join('');
+        return '<div class="panel"><div class="row">' + chips + '</div>' +
+          '<div class="sr-only" role="status" id="admin-players-status"></div>' +
+          '<div class="tablewrap" tabindex="0" role="region" aria-labelledby="admin-players-cap"><table id="admin-players"><caption id="admin-players-cap" class="sr-only">Players</caption><thead><tr>' +
+          PAD.sortBtn('admin-players', 'Rank', 'number', true) + PAD.sortBtn('admin-players', 'Player', 'text', false) + PAD.sortBtn('admin-players', 'Role', 'text', false) +
+          PAD.sortBtn('admin-players', 'Rating', 'number', true) + PAD.sortBtn('admin-players', 'Base', 'number', true) + PAD.sortBtn('admin-players', 'Status', 'text', false) +
+          PAD.sortBtn('admin-players', 'Team', 'text', false) + PAD.sortBtn('admin-players', 'Sold for', 'number', true) +
+          '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
+          '<div class="row"><button type="button" class="btn" data-action="csv">Copy results as CSV</button><button type="button" class="btn" data-action="requeue">Requeue Unsold / Skipped</button></div>' +
+          (csvText ? '<label class="f">CSV<textarea readonly>' + PAD.esc(csvText) + '</textarea></label>' : '') +
+        '</div>';
+      }
+
+      function renderAnalysisTab(st) {
+        var a = st.analysis;
+        var s = st.auction;
+        var inputs = a.roles.map(function (r) {
+          return '<label class="f">' + PAD.esc(r) + ' target<input type="number" min="0" max="' + s.maxSquad + '" value="' + (a.targets[r] || 0) + '" data-formation-role="' + PAD.esc(r) + '"></label>';
+        }).join('');
+        return '<div class="panel"><div class="row between"><h2>Formation Targets</h2><div class="row"><button type="button" class="btn sm" data-action="save-formation">Save Targets</button><button type="button" class="btn sm" data-action="reset-formation">Auto-balance</button></div></div>' +
+          '<div class="fgrid" id="formation-inputs">' + inputs + '</div>' +
+          '<p class="hint">Target roles total: ' + a.targetSum + ' of ' + s.maxSquad + ' max squad slots.</p></div>' +
+          PAD.renderAnalysisHtml(a, s, { csvButton: true, csvText: analysisCsvText });
+      }
+
+      function renderBidsTab(st) {
+        var s = st.auction;
+        var bids = st.allBids || [];
+        return '<div class="panel"><h2>Immutable Bid History (' + bids.length + ' latest)</h2>' +
+          (bids.length
+            ? '<div class="tablewrap"><table><thead><tr><th>Time</th><th>Bid ID</th><th>Player</th><th>Team</th><th class="num">Amount</th></tr></thead><tbody>' +
+              bids.map(function (b) {
+                return '<tr><td class="hint">' + new Date(b.createdAt).toLocaleTimeString() + '</td><td class="hint">' + PAD.esc(b.id) + '</td><td>' + PAD.esc(b.playerName) + '</td><td>' + PAD.esc(b.teamName) + '</td><td class="num"><b>' + PAD.fmt(b.amount, s) + '</b></td></tr>';
+              }).join('') +
+              '</tbody></table></div>'
+            : '<div class="empty">No bids recorded yet.</div>') +
+        '</div>';
+      }
+
+      function render() {
+        if (!latestState) return;
+        if (latestState.role !== 'admin') {
+          renderLogin();
+          return;
+        }
+        logoutBtn.hidden = false;
+        var s = latestState.auction;
+        headsub.textContent = s.title + ' · ' + latestState.teams.length + ' teams · ' + s.counts.total + ' players · ' + s.counts.sold + ' sold';
+
+        var tabs = '<nav class="tabs" role="tablist">' +
+          [['live', 'Live Control'], ['setup', 'Setup & PINs'], ['teams', 'Teams'], ['players', 'Players'], ['analysis', 'Analysis'], ['bids', 'Bid Ledger']].map(function (t) {
+            return '<button type="button" class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (view === t[0]) + '">' + t[1] + '</button>';
+          }).join('') +
+        '</nav>';
+
+        var content = view === 'live' ? renderLiveTab(latestState)
+          : view === 'setup' ? renderSetupTab(latestState)
+          : view === 'teams' ? renderTeamsTab(latestState)
+          : view === 'players' ? renderPlayersTab(latestState)
+          : view === 'analysis' ? renderAnalysisTab(latestState)
+          : renderBidsTab(latestState);
+
+        app.innerHTML = tabs + content;
+        PAD.bindSortableTables(app);
+      }
+
+      app.addEventListener('submit', async function (e) {
+        if (e.target.id === 'admin-login-form') {
+          e.preventDefault();
+          authErr = '';
+          try {
+            await PAD.api('/api/auth/admin-login', {
+              method: 'POST',
+              body: { pin: document.getElementById('admin-pin-input').value }
+            });
+            sync.reconnect();
+            await sync.refresh();
+            PAD.toast('Admin session unlocked');
+          } catch (err) {
+            authErr = err.message || 'Invalid PIN';
+            render();
+          }
+        } else if (e.target.id === 'admin-pin-form') {
+          e.preventDefault();
+          var np = document.getElementById('new-admin-pin');
+          try {
+            await PAD.api('/api/admin/pin', { method: 'POST', body: { newPin: np.value } });
+            np.value = '';
+            PAD.toast('Admin PIN updated');
+          } catch (err) {
+            PAD.toast(err.message || 'Could not update Admin PIN');
+          }
+        } else if (e.target.id === 'settings-form') {
+          e.preventDefault();
+          var fd = new FormData(e.target);
+          var body = {};
+          fd.forEach(function (v, k) { body[k] = v; });
+          try {
+            var res = await PAD.api('/api/admin/settings', { method: 'POST', body: body });
+            latestState = res.state;
+            render();
+            PAD.toast('Settings saved');
+          } catch (err) {
+            PAD.toast(err.message);
+          }
+        }
+      });
+
+      app.addEventListener('change', async function (e) {
+        var el = e.target;
+        if (el.dataset.teamField) {
+          var payload = { action: 'update', teamId: el.dataset.tid };
+          payload[el.dataset.teamField] = el.value;
+          try {
+            var res = await PAD.api('/api/admin/teams', { method: 'POST', body: payload });
+            latestState = res.state;
+            PAD.toast('Team updated');
+          } catch (err) { PAD.toast(err.message); render(); }
+        } else if (el.dataset.pfield) {
+          var pPayload = { action: 'update', playerId: el.dataset.pid };
+          pPayload[el.dataset.pfield] = el.value;
+          try {
+            var pRes = await PAD.api('/api/admin/players', { method: 'POST', body: pPayload });
+            latestState = pRes.state;
+            PAD.toast('Player updated');
+          } catch (err) { PAD.toast(err.message); render(); }
+        }
+      });
+
+      app.addEventListener('click', async function (e) {
+        var tab = e.target.closest('[data-tab]');
+        if (tab) { view = tab.dataset.tab; render(); return; }
+
+        var flt = e.target.closest('[data-filter]');
+        if (flt) { filter = flt.dataset.filter; render(); return; }
+
+        try {
+          var lc = e.target.closest('[data-lifecycle]');
+          if (lc) {
+            latestState = (await PAD.api('/api/admin/lifecycle', { method: 'POST', body: { action: lc.dataset.lifecycle } })).state;
+            render(); return;
+          }
+
+          var tm = e.target.closest('[data-timer]');
+          if (tm) {
+            latestState = (await PAD.api('/api/admin/timer', { method: 'POST', body: { action: tm.dataset.timer } })).state;
+            render(); return;
+          }
+
+          var sn = e.target.closest('[data-select-next]');
+          if (sn) {
+            latestState = (await PAD.api('/api/admin/lot/select', { method: 'POST', body: { autoOpen: sn.dataset.selectNext === '1' } })).state;
+            render(); return;
+          }
+
+          var ps = e.target.closest('[data-pick-selected]');
+          if (ps) {
+            var pid = document.getElementById('pick-player').value;
+            if (!pid) { PAD.toast('Choose a player first'); return; }
+            latestState = (await PAD.api('/api/admin/lot/select', { method: 'POST', body: { playerId: pid, autoOpen: ps.dataset.pickSelected === '1' } })).state;
+            render(); return;
+          }
+
+          var rs = e.target.closest('[data-resolve]');
+          if (rs) {
+            latestState = (await PAD.api('/api/admin/lot/resolve', { method: 'POST', body: { resolution: rs.dataset.resolve } })).state;
+            render(); return;
+          }
+
+          var gp = e.target.closest('[data-gen-pin]');
+          if (gp) {
+            var gRes = await PAD.api('/api/admin/teams', { method: 'POST', body: { action: 'set_pin', teamId: gp.dataset.genPin } });
+            latestState = gRes.state;
+            render();
+            if (gRes.generatedPin) showGeneratedPin(gp.dataset.tname, gRes.generatedPin);
+            return;
+          }
+
+          var sp = e.target.closest('[data-set-pin]');
+          if (sp) {
+            var inp = document.getElementById('cpin-' + sp.dataset.setPin);
+            var sRes = await PAD.api('/api/admin/teams', { method: 'POST', body: { action: 'set_pin', teamId: sp.dataset.setPin, pin: inp ? inp.value : '' } });
+            latestState = sRes.state;
+            render();
+            PAD.toast('Team PIN updated');
+            return;
+          }
+
+          var dt = e.target.closest('[data-del-team]');
+          if (dt) {
+            latestState = (await PAD.api('/api/admin/teams', { method: 'POST', body: { action: 'delete', teamId: dt.dataset.delTeam } })).state;
+            render(); PAD.toast('Team removed'); return;
+          }
+
+          var dp = e.target.closest('[data-del-player]');
+          if (dp) {
+            latestState = (await PAD.api('/api/admin/players', { method: 'POST', body: { action: 'delete', playerId: dp.dataset.delPlayer } })).state;
+            render(); PAD.toast('Player removed'); return;
+          }
+
+          var act = e.target.closest('[data-action]');
+          if (!act) return;
+          var a = act.dataset.action;
+
+          if (a === 'add-team') {
+            var addT = await PAD.api('/api/admin/teams', { method: 'POST', body: { action: 'add' } });
+            latestState = addT.state; render();
+            if (addT.generatedPin) showGeneratedPin('New Team', addT.generatedPin);
+          } else if (a === 'add-player') {
+            latestState = (await PAD.api('/api/admin/players', { method: 'POST', body: { action: 'add', name: 'New Player' } })).state;
+            render();
+          } else if (a === 'load-default') {
+            latestState = (await PAD.api('/api/admin/players', { method: 'POST', body: { action: 'load_default' } })).state;
+            render(); PAD.toast('Loaded 110 default players');
+          } else if (a === 'import-players') {
+            var text = document.getElementById('bulk-import').value;
+            var imp = await PAD.api('/api/admin/players', { method: 'POST', body: { action: 'import', text: text } });
+            latestState = imp.state; render(); PAD.toast(imp.added + ' players added');
+          } else if (a === 'requeue') {
+            var rq = await PAD.api('/api/admin/players', { method: 'POST', body: { action: 'requeue' } });
+            latestState = rq.state; render(); PAD.toast('Requeued ' + rq.requeued + ' players');
+          } else if (a === 'reset-auction') {
+            latestState = (await PAD.api('/api/admin/reset-auction', { method: 'POST', body: {} })).state;
+            render(); PAD.toast('Started new auction round (previous bid history preserved)');
+          } else if (a === 'save-formation') {
+            var f = {};
+            document.querySelectorAll('[data-formation-role]').forEach(function (inp) {
+              f[inp.dataset.formationRole] = Math.max(0, Math.round(parseFloat(inp.value) || 0));
+            });
+            latestState = (await PAD.api('/api/admin/settings', { method: 'POST', body: { formation: f } })).state;
+            render(); PAD.toast('Formation targets saved');
+          } else if (a === 'reset-formation') {
+            latestState = (await PAD.api('/api/admin/settings', { method: 'POST', body: { formation: null } })).state;
+            render(); PAD.toast('Formation targets auto-balanced');
+          } else if (a === 'csv') {
+            var rows = [['Pool Rank', 'Player', 'Role', 'Rating', 'Base', 'Status', 'Team', 'Sold for']];
+            (latestState.players || []).forEach(function (p) {
+              rows.push([p.rank, p.name, p.role, p.rating, p.basePrice, p.status, p.teamName, p.status === 'sold' ? p.soldPrice : '']);
+            });
+            csvText = rows.map(function (r) { return r.map(PAD.csvCell).join(','); }).join('\n');
+            render();
+            if (navigator.clipboard) navigator.clipboard.writeText(csvText).then(function () { PAD.toast('CSV copied'); });
+          } else if (a === 'analysis-csv') {
+            var ar = [['Standings Rank', 'Team', 'Overall Score', 'Grade', 'Quality', 'Formation', 'Value', 'Avg Rating', 'Players', 'Spent', 'Purse Left', 'Notes']];
+            latestState.analysis.teamRows.forEach(function (r) {
+              ar.push([r.place || '', r.teamName, r.overall, r.grade.label, r.qualityScore, r.formationScore, r.valueScore, r.squadCount ? r.avgRating.toFixed(1) : '', r.squadCount, r.spent, r.remainingPurse, r.gaps.join('; ')]);
+            });
+            analysisCsvText = ar.map(function (r) { return r.map(PAD.csvCell).join(','); }).join('\n');
+            render();
+            if (navigator.clipboard) navigator.clipboard.writeText(analysisCsvText).then(function () { PAD.toast('Analysis CSV copied'); });
+          }
+        } catch (err) {
+          PAD.toast(err.message || 'Action failed');
+        }
+      });
+
+      logoutBtn.addEventListener('click', async function () {
+        await PAD.api('/api/auth/logout', { method: 'POST', body: {} });
+        sync.reconnect();
+        await sync.refresh();
+        PAD.toast('Signed out');
+      });
+
+      var sync = PAD.createRealtimeSync(function (st) {
+        latestState = st;
+        // Do not blow away active input focus while admin is typing in Setup
+        var activeEl = document.activeElement;
+        if (latestState.role === 'admin' && view === 'setup' && activeEl && app.contains(activeEl) && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName)) {
+          return;
+        }
+        render();
+      }, setConn);
+
+      setInterval(function () {
+        if (!latestState) return;
+        var box = document.querySelector('[data-timer-box]');
+        if (box) {
+          box.outerHTML = PAD.renderTimerHtml(latestState.timer, sync.getClockOffset());
+        }
+      }, 200);
+    })();
+  </script>
+</body>
+</html>

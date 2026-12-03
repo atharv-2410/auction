@@ -1,0 +1,13 @@
+{
+  "name": "player-auction-desk",
+  "version": "2.0.0",
+  "description": "Real-time multi-team online player auction platform with PIN authentication, synchronized timer, admin controls, live display, and team formation analysis.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/auction.test.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

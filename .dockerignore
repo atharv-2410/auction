@@ -1,0 +1,7 @@
+.git
+data
+*.db*
+.env*
+.initial-pins.txt
+node_modules
+test
