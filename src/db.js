@@ -366,7 +366,9 @@ async function seedIfEmpty(db, targetPath) {
       for (let idx = 0; idx < DEFAULT_TEAMS.length; idx++) {
         const t = DEFAULT_TEAMS[idx];
         const teamId = uid('tm_');
-        const pin = process.env.SEED_TEAM_PINS === 'sequential' ? String(1001 + idx) : generatePin(4);
+        const pin = process.env.SEED_TEAM_PINS === 'sequential'
+          ? String(1001 + idx)
+          : (process.env.DEFAULT_TEAM_PIN || '1234');
         await tx.run(`
           INSERT INTO teams (id, auction_id, name, short_code, color_index, logo_url, initial_purse, sort_order, created_at)
           VALUES (?, ?, ?, ?, ?, '', 10000, ?, ?)

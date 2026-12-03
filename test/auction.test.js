@@ -419,3 +419,30 @@ test('Vercel serverless handler mode works cleanly for health, teams, signup, an
     await db.close();
   }
 });
+
+test('Default seeded team PIN is 1234 for all teams when SEED_TEAM_PINS is unset', async () => {
+  const prevSeq = process.env.SEED_TEAM_PINS;
+  delete process.env.SEED_TEAM_PINS;
+  const db = await openDatabase(':memory:');
+  const { handleRequest } = createAppHandler({ getDb: async () => db, isServerless: true });
+  const srv = http.createServer(handleRequest);
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const client = new ClientSession(baseUrl);
+    const teamsRes = await client.req('/api/teams');
+    assert.equal(teamsRes.status, 200);
+    for (const t of teamsRes.json.teams) {
+      const login = await client.req('/api/auth/team-login', {
+        method: 'POST',
+        body: { teamId: t.id, pin: '1234' }
+      });
+      assert.equal(login.status, 200);
+      assert.equal(login.json.teamId, t.id);
+    }
+  } finally {
+    if (prevSeq !== undefined) process.env.SEED_TEAM_PINS = prevSeq;
+    srv.close();
+    await db.close();
+  }
+});
