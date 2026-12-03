@@ -336,14 +336,11 @@ async function seedIfEmpty(db, targetPath) {
   const generatedSecrets = [];
 
   if (!existingAdmin) {
-    const adminPin = process.env.ADMIN_PIN || generatePin(6);
+    const adminPin = process.env.ADMIN_PIN || '12345678';
     await db.run(
       'INSERT INTO admin_accounts (id, username, pin_hash, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (username) DO NOTHING',
       [uid('adm_'), 'admin', hashPin(adminPin), now]
     );
-    if (!process.env.ADMIN_PIN) {
-      generatedSecrets.push(`Admin PIN: ${adminPin}`);
-    }
   }
 
   if (!existingAuction) {

@@ -420,9 +420,11 @@ test('Vercel serverless handler mode works cleanly for health, teams, signup, an
   }
 });
 
-test('Default seeded team PIN is 1234 for all teams when SEED_TEAM_PINS is unset', async () => {
+test('Default seeded team PIN is 1234 and default admin PIN is 12345678 when env overrides are unset', async () => {
   const prevSeq = process.env.SEED_TEAM_PINS;
+  const prevAdmin = process.env.ADMIN_PIN;
   delete process.env.SEED_TEAM_PINS;
+  delete process.env.ADMIN_PIN;
   const db = await openDatabase(':memory:');
   const { handleRequest } = createAppHandler({ getDb: async () => db, isServerless: true });
   const srv = http.createServer(handleRequest);
@@ -430,6 +432,13 @@ test('Default seeded team PIN is 1234 for all teams when SEED_TEAM_PINS is unset
   const baseUrl = `http://127.0.0.1:${srv.address().port}`;
   try {
     const client = new ClientSession(baseUrl);
+    const adminLogin = await client.req('/api/auth/admin-login', {
+      method: 'POST',
+      body: { pin: '12345678' }
+    });
+    assert.equal(adminLogin.status, 200);
+    assert.equal(adminLogin.json.role, 'admin');
+
     const teamsRes = await client.req('/api/teams');
     assert.equal(teamsRes.status, 200);
     for (const t of teamsRes.json.teams) {
@@ -442,6 +451,7 @@ test('Default seeded team PIN is 1234 for all teams when SEED_TEAM_PINS is unset
     }
   } finally {
     if (prevSeq !== undefined) process.env.SEED_TEAM_PINS = prevSeq;
+    if (prevAdmin !== undefined) process.env.ADMIN_PIN = prevAdmin;
     srv.close();
     await db.close();
   }
