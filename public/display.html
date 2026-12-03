@@ -33,9 +33,12 @@
       var latestState = null;
       var lastBid = null;
 
-      function setConn(status) {
+      function setConn(status, errMsg) {
         connChip.textContent = status === 'live' ? 'Live Broadcast' : 'Reconnecting…';
         connChip.className = 'chip ' + (status === 'live' ? 'live' : 'warn');
+        if (status !== 'live' && !latestState && errMsg) {
+          headsub.textContent = 'Connection issue: ' + errMsg + ' (retrying…)';
+        }
       }
 
       function render(st) {

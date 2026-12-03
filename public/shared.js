@@ -142,8 +142,8 @@
         var st = await api('/api/state', { method: 'GET' });
         applyState(st);
         if (onConn) onConn('live');
-      } catch (_) {
-        if (onConn) onConn('reconnecting');
+      } catch (err) {
+        if (onConn) onConn('reconnecting', err && err.message ? err.message : 'Server unreachable');
       }
     }
 
@@ -161,17 +161,33 @@
       });
       es.addEventListener('error', function () {
         if (onConn) onConn('reconnecting');
+        if (es && es.readyState === 2) {
+          try { es.close(); } catch (_) {}
+          es = null;
+        }
       });
     }
 
-    window.addEventListener('online', refresh);
+    window.addEventListener('online', function () {
+      refresh();
+      if (!es || es.readyState === 2) connect();
+    });
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) refresh();
+      if (!document.hidden) {
+        refresh();
+        if (!es || es.readyState === 2) connect();
+      }
     });
 
-    // Fast resync fallback while SSE is reconnecting (e.g. mobile network drop)
+    // Immediate initial state load + fast resync fallback if SSE disconnects/closes
+    refresh();
     pollTimer = setInterval(function () {
-      if (!es || es.readyState !== 1) refresh();
+      if (!es || es.readyState === 2) {
+        refresh();
+        connect();
+      } else if (es.readyState !== 1) {
+        refresh();
+      }
     }, 3000);
 
     connect();

@@ -1,6 +1,5 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
 const { DEFAULT_PLAYERS, DEFAULT_TEAMS } = require('./default-pool');
 const { uid, hashPin, generatePin } = require('./auth');
 
@@ -11,6 +10,7 @@ function toPgSql(sql) {
 
 class SqliteAdapter {
   constructor(dbPath) {
+    const { DatabaseSync } = require('node:sqlite');
     this.isPostgres = false;
     this.storageType = 'sqlite';
     this.ephemeral = Boolean(process.env.VERCEL && !process.env.DB_PATH);

@@ -57,9 +57,12 @@
 
       PAD.initDialogFallback();
 
-      function setConn(status) {
+      function setConn(status, errMsg) {
         connChip.textContent = status === 'live' ? 'Live' : 'Reconnecting…';
         connChip.className = 'chip ' + (status === 'live' ? 'live' : 'warn');
+        if (status !== 'live' && !latestState && errMsg) {
+          headsub.textContent = 'Connection issue: ' + errMsg + ' (retrying…)';
+        }
       }
 
       function showGeneratedPin(teamName, pin) {
