@@ -36,6 +36,15 @@
     </div>
   </dialog>
 
+  <dialog id="reset-dialog" closedby="any" aria-labelledby="reset-title">
+    <h1 id="reset-title" style="font-size:1.2rem">Reset Auction?</h1>
+    <p class="hint">This starts a fresh auction round with all players reset to pending and team purses restored to full. Existing teams and PINs are kept, and previous bid history remains preserved in Supabase.</p>
+    <div class="row between">
+      <button type="button" class="btn" id="reset-cancel">Cancel</button>
+      <button type="button" class="btn bad" id="reset-confirm">Confirm Reset Auction</button>
+    </div>
+  </dialog>
+
   <div class="toast" id="toast" hidden></div>
   <script src="/shared.js"></script>
   <script>
@@ -47,6 +56,9 @@
       var secretDialog = document.getElementById('secret-dialog');
       var secretTitle = document.getElementById('secret-title');
       var secretPin = document.getElementById('secret-pin');
+      var resetDialog = document.getElementById('reset-dialog');
+      var resetCancel = document.getElementById('reset-cancel');
+      var resetConfirm = document.getElementById('reset-confirm');
 
       var latestState = null;
       var view = 'live';
@@ -102,6 +114,24 @@
           navigator.clipboard.writeText(secretPin.textContent).then(function () { PAD.toast('PIN copied'); });
         }
       });
+      resetCancel.addEventListener('click', function () { resetDialog.close(); });
+      resetConfirm.addEventListener('click', async function () {
+        if (busyAction) return;
+        busyAction = true;
+        resetConfirm.disabled = true;
+        try {
+          var rRes = await PAD.api('/api/admin/reset-auction', { method: 'POST', body: {} });
+          applyApiState(rRes.state);
+          resetDialog.close();
+          render();
+          PAD.toast('Auction reset — new round ready (previous bid history preserved)');
+        } catch (err) {
+          PAD.toast(err.message || 'Auction reset failed');
+        } finally {
+          resetConfirm.disabled = false;
+          busyAction = false;
+        }
+      });
 
       function renderLogin() {
         logoutBtn.hidden = true;
@@ -127,10 +157,13 @@
 
         var lifecyclePanel = '<div class="panel"><div class="row between"><h2>Auction Lifecycle & Timer</h2>' +
           '<div class="row"><span class="chip ' + s.status + '">Auction: ' + s.status.toUpperCase() + '</span><span class="chip ' + s.biddingStatus + '">Bidding: ' + s.biddingStatus.toUpperCase() + '</span></div></div>' +
-          '<div class="row">' +
-            '<button type="button" class="btn pri" data-lifecycle="start_auction"' + (s.status === 'live' ? ' disabled' : '') + '>Start Auction</button>' +
-            '<button type="button" class="btn" data-lifecycle="pause_auction"' + (s.status !== 'live' ? ' disabled' : '') + '>Pause Auction</button>' +
-            '<button type="button" class="btn pri" data-lifecycle="resume_auction"' + (s.status !== 'paused' ? ' disabled' : '') + '>Resume Auction</button>' +
+          '<div class="row between">' +
+            '<div class="row">' +
+              '<button type="button" class="btn pri" data-lifecycle="start_auction"' + (s.status === 'live' ? ' disabled' : '') + '>Start Auction</button>' +
+              '<button type="button" class="btn" data-lifecycle="pause_auction"' + (s.status !== 'live' ? ' disabled' : '') + '>Pause Auction</button>' +
+              '<button type="button" class="btn pri" data-lifecycle="resume_auction"' + (s.status !== 'paused' ? ' disabled' : '') + '>Resume Auction</button>' +
+            '</div>' +
+            '<button type="button" class="btn bad" data-action="reset-auction">Reset Auction</button>' +
           '</div>' +
           '<div class="row between" style="border-top:1px solid var(--line);padding-top:12px">' +
             '<div class="row">' + PAD.renderTimerHtml(st.timer, clockOffset) + '</div>' +
@@ -568,8 +601,7 @@
             var rq = await PAD.api('/api/admin/players', { method: 'POST', body: { action: 'requeue' } });
             applyApiState(rq.state); render(); PAD.toast('Requeued ' + rq.requeued + ' players');
           } else if (a === 'reset-auction') {
-            applyApiState((await PAD.api('/api/admin/reset-auction', { method: 'POST', body: {} })).state);
-            render(); PAD.toast('Started new auction round (previous bid history preserved)');
+            resetDialog.showModal();
           } else if (a === 'save-formation') {
             var f = {};
             document.querySelectorAll('[data-formation-role]').forEach(function (inp) {
