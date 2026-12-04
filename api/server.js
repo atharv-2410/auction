@@ -1,8 +1,8 @@
-const { getSharedDb } = require('../src/db');
+const { getSupabaseClient } = require('../src/supabase');
 const { createAppHandler } = require('../src/app');
 
 const { handleRequest } = createAppHandler({
-  getDb: getSharedDb,
+  getSupabase: async () => getSupabaseClient(),
   isServerless: true
 });
 

@@ -133,3 +133,13 @@ dialog::backdrop{background:rgba(10,18,17,.58);backdrop-filter:blur(2px);overflo
   .sold-banner{animation:popIn .28s ease-out}
   @keyframes popIn{from{opacity:0;transform:scale(.95)}to{opacity:1;transform:scale(1)}}
 }
+
+.skel{background:linear-gradient(90deg,var(--soft) 25%,var(--line) 50%,var(--soft) 75%);background-size:200% 100%;border-radius:8px;min-height:16px}
+.skel-card{height:88px}
+.skel-title{width:220px;height:22px}
+.skel-line{width:100%;height:14px}
+@media (prefers-reduced-motion:no-preference){
+  .skel{animation:skelShimmer 1.3s ease-in-out infinite}
+  @keyframes skelShimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
+}
+.pager{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding-top:8px;border-top:1px solid var(--line)}

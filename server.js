@@ -1,11 +1,13 @@
 const http = require('node:http');
-const { openDatabase } = require('./src/db');
+const { loadLocalEnv, getSupabaseClient } = require('./src/supabase');
 const { createAppHandler } = require('./src/app');
 
+loadLocalEnv();
+
 async function createAppServer(options = {}) {
-  const db = options.db || await openDatabase(options.dbPath);
+  const supabase = options.supabase || getSupabaseClient();
   const { handleRequest, closeAll } = createAppHandler({
-    getDb: async () => db,
+    getSupabase: async () => supabase,
     publicDir: options.publicDir,
     isServerless: false
   });
@@ -14,10 +16,9 @@ async function createAppServer(options = {}) {
   server.closeAll = async () => {
     closeAll();
     server.close();
-    if (typeof db.close === 'function') await db.close();
   };
 
-  return { server, db };
+  return { server, supabase };
 }
 
 if (require.main === module) {

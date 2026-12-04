@@ -68,7 +68,11 @@
       var authError = '';
       var placingBid = false;
 
+      app.innerHTML = PAD.skeletonHtml('Loading team auction portal');
       PAD.initDialogFallback();
+      PAD.installGlobalErrorHandlers(function () {
+        if (!latestState) app.innerHTML = PAD.skeletonHtml('Reconnecting to auction server');
+      });
 
       function setConn(status, errMsg) {
         connChip.textContent = status === 'live' ? 'Live' : 'Reconnecting…';
@@ -268,11 +272,15 @@
 
       function render() {
         if (!latestState) return;
-        if (latestState.role === 'team' && latestState.myTeam) {
-          renderTeamDashboard(latestState);
-        } else {
-          renderSelection(latestState);
-        }
+        PAD.safeRender(app, function () {
+          if (latestState.role === 'team' && latestState.myTeam) {
+            renderTeamDashboard(latestState);
+          } else {
+            renderSelection(latestState);
+          }
+        }, function () {
+          sync.refresh();
+        });
       }
 
       app.addEventListener('click', async function (e) {
@@ -314,10 +322,18 @@
               method: 'POST',
               body: { expectedBid: latestState.currentLot.currentBid }
             });
-            if (res.state) latestState = res.state;
-            PAD.toast('Bid accepted: ' + PAD.fmt(res.bid.amount, latestState.auction));
+            if (res.state) {
+              latestState = res.state;
+              sync.noteState(res.state);
+            }
+            if (res.bid && latestState && latestState.auction) {
+              PAD.toast('Bid accepted: ' + PAD.fmt(res.bid.amount, latestState.auction));
+            }
           } catch (err) {
-            if (err.data && err.data.state) latestState = err.data.state;
+            if (err.data && err.data.state) {
+              latestState = err.data.state;
+              sync.noteState(err.data.state);
+            }
             PAD.toast(err.message || 'Bid rejected');
           } finally {
             placingBid = false;
@@ -341,8 +357,7 @@
               method: 'POST',
               body: { teamId: teamId, pin: pin }
             });
-            sync.reconnect();
-            await sync.refresh();
+            await sync.resetAuthAndRefresh();
             PAD.toast('Signed in as ' + res.teamName);
           } catch (err) {
             authError = err.message || 'Invalid team PIN';
@@ -376,8 +391,7 @@
                 colorIndex: colorEl.value
               }
             });
-            sync.reconnect();
-            await sync.refresh();
+            await sync.resetAuthAndRefresh();
             PAD.toast('Welcome, ' + suRes.teamName + '!');
           } catch (err) {
             authError = err.message || 'Sign up failed';
@@ -403,8 +417,7 @@
             body: { teamId: selectedTeam.id, pin: pinInput.value }
           });
           pinDialog.close();
-          sync.reconnect();
-          await sync.refresh();
+          await sync.resetAuthAndRefresh();
           PAD.toast('Signed in as ' + selectedTeam.name);
         } catch (err) {
           pinErr.textContent = err.message || 'Authentication failed';
@@ -416,13 +429,19 @@
       });
 
       logoutBtn.addEventListener('click', async function () {
-        await PAD.api('/api/auth/logout', { method: 'POST', body: {} });
-        activeTab = 'bid';
-        authMode = 'login';
-        authError = '';
-        sync.reconnect();
-        await sync.refresh();
-        PAD.toast('Signed out — ready for next team');
+        logoutBtn.disabled = true;
+        try {
+          await PAD.api('/api/auth/logout', { method: 'POST', body: { scope: 'team' } });
+          activeTab = 'bid';
+          authMode = 'login';
+          authError = '';
+          await sync.resetAuthAndRefresh();
+          PAD.toast('Signed out — ready for next team');
+        } catch (err) {
+          PAD.toast(err.message || 'Logout failed');
+        } finally {
+          logoutBtn.disabled = false;
+        }
       });
 
       var sync = PAD.createRealtimeSync(function (st) {
@@ -433,14 +452,11 @@
           return;
         }
         render();
-      }, setConn);
+      }, setConn, { scope: 'team' });
 
       setInterval(function () {
         if (!latestState) return;
-        var box = document.querySelector('[data-timer-box]');
-        if (box) {
-          box.outerHTML = PAD.renderTimerHtml(latestState.timer, sync.getClockOffset());
-        }
+        PAD.updateTimerDom(latestState.timer, sync.getClockOffset());
       }, 200);
     })();
   </script>

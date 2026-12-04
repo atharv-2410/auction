@@ -1,6 +1,8 @@
 (function () {
   var COLORS = [160, 15, 210, 45, 285, 100, 340, 190, 70, 250, 125, 0];
   var collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+  var supabaseScriptPromise = null;
+  var configCachePromise = null;
 
   function tcolor(i) {
     return 'hsl(' + COLORS[(Math.abs(Number(i) || 0)) % COLORS.length] + ' 58% 46%)';
@@ -60,6 +62,81 @@
       throw err;
     }
     return data;
+  }
+
+  function loadSupabaseSdk() {
+    if (window.supabase && typeof window.supabase.createClient === 'function') {
+      return Promise.resolve(window.supabase);
+    }
+    if (supabaseScriptPromise) return supabaseScriptPromise;
+    supabaseScriptPromise = new Promise(function (resolve) {
+      var existing = document.querySelector('script[src="/vendor/supabase.js"]');
+      if (existing) {
+        existing.addEventListener('load', function () { resolve(window.supabase || null); });
+        existing.addEventListener('error', function () { resolve(null); });
+        return;
+      }
+      var s = document.createElement('script');
+      s.src = '/vendor/supabase.js';
+      s.async = true;
+      s.onload = function () { resolve(window.supabase || null); };
+      s.onerror = function () { resolve(null); };
+      document.head.appendChild(s);
+    });
+    return supabaseScriptPromise;
+  }
+
+  function getCachedConfig() {
+    if (!configCachePromise) {
+      configCachePromise = api('/api/config', { method: 'GET' }).catch(function () {
+        configCachePromise = null;
+        return null;
+      });
+    }
+    return configCachePromise;
+  }
+
+  function skeletonHtml(label) {
+    return '<div class="panel" aria-busy="true" aria-label="' + esc(label || 'Loading auction data') + '">' +
+      '<div class="skel skel-title"></div>' +
+      '<div class="skel skel-line" style="width:65%"></div>' +
+      '<div class="grid3"><div class="skel skel-card"></div><div class="skel skel-card"></div><div class="skel skel-card"></div></div>' +
+      '<div class="skel skel-card" style="height:140px"></div>' +
+    '</div>';
+  }
+
+  function safeRender(container, renderFn, onRetry) {
+    try {
+      renderFn();
+    } catch (err) {
+      if (window.console && console.error) console.error('[render error]', err);
+      if (!container) return;
+      container.innerHTML = '<div class="panel" role="alert">' +
+        '<h2>Display Error Recovered</h2>' +
+        '<p class="hint">The interface caught an unexpected rendering issue (' + esc(err && err.message ? err.message : 'Unknown error') + '). Your auction session was preserved.</p>' +
+        '<div class="row"><button type="button" class="btn pri" data-pad-retry>Retry View</button></div>' +
+      '</div>';
+      var btn = container.querySelector('[data-pad-retry]');
+      if (btn && onRetry) {
+        btn.addEventListener('click', function () { onRetry(); });
+      }
+    }
+  }
+
+  function installGlobalErrorHandlers(onRecoverableError) {
+    if (installGlobalErrorHandlers._done) return;
+    installGlobalErrorHandlers._done = true;
+    window.addEventListener('unhandledrejection', function (ev) {
+      if (ev && ev.reason && ev.reason.status && ev.reason.status >= 400 && ev.reason.status < 500) {
+        return;
+      }
+      if (window.console && console.error) console.error('[unhandledrejection]', ev.reason);
+      if (onRecoverableError) onRecoverableError(ev.reason);
+    });
+    window.addEventListener('error', function (ev) {
+      if (window.console && console.error) console.error('[window.error]', ev.error || ev.message);
+      if (onRecoverableError) onRecoverableError(ev.error || ev.message);
+    });
   }
 
   function initDialogFallback() {
@@ -125,80 +202,275 @@
     });
   }
 
-  function createRealtimeSync(onState, onConn) {
+  function createRealtimeSync(onState, onConn, options) {
+    var opts = options || {};
+    var scope = opts.scope || '';
     var clockOffset = 0;
     var es = null;
     var pollTimer = null;
+    var retryTimer = null;
+    var rtRetryTimer = null;
+    var sbClient = null;
+    var rtChannel = null;
+    var rtAuctionId = null;
+    var rtConnected = false;
+    var rtRetries = 0;
+    var rtDebounce = null;
+    var closed = false;
+    var inFlightRefresh = null;
+    var authEpoch = 0;
+    var nextReqSeq = 0;
+    var appliedSeq = 0;
+    var latestUpdatedAt = 0;
+    var refreshFailures = 0;
 
-    function applyState(data) {
-      if (data && data.serverTime) {
+    function isValidState(st) {
+      return Boolean(st && typeof st === 'object' && st.auction && st.auction.id && Array.isArray(st.teams));
+    }
+
+    function querySuffix() {
+      return scope ? ('?scope=' + encodeURIComponent(scope)) : '';
+    }
+
+    function applyState(data, seq, epoch) {
+      if (closed || !isValidState(data)) return false;
+      if (epoch != null && epoch !== authEpoch) return false;
+      if (seq != null && seq < appliedSeq) return false;
+      if (seq != null) appliedSeq = seq;
+      if (data.updatedAt && Number(data.updatedAt) > latestUpdatedAt) {
+        latestUpdatedAt = Number(data.updatedAt);
+      }
+      if (data.serverTime) {
         clockOffset = data.serverTime - Date.now();
       }
       onState(data, clockOffset);
+      if (data.auction && data.auction.id && !rtChannel) {
+        ensureRealtime(data.auction.id);
+      } else if (data.auction && data.auction.id && rtAuctionId && data.auction.id !== rtAuctionId) {
+        reconnectRealtime(data.auction.id);
+      }
+      return true;
     }
 
-    async function refresh() {
-      try {
-        var st = await api('/api/state', { method: 'GET' });
-        applyState(st);
-        if (onConn) onConn('live');
-      } catch (err) {
-        if (onConn) onConn('reconnecting', err && err.message ? err.message : 'Server unreachable');
+    function scheduleRetryRefresh() {
+      clearTimeout(retryTimer);
+      if (closed || refreshFailures >= 8 || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+      var delay = Math.min(15000, 1200 * Math.pow(2, Math.min(4, refreshFailures - 1)));
+      retryTimer = setTimeout(function () { refresh(true); }, delay);
+    }
+
+    async function refresh(force) {
+      if (closed) return null;
+      if (inFlightRefresh && !force) return inFlightRefresh;
+      var seq = ++nextReqSeq;
+      var epoch = authEpoch;
+      var p = (async function () {
+        try {
+          var st = await api('/api/state' + querySuffix(), { method: 'GET' });
+          refreshFailures = 0;
+          clearTimeout(retryTimer);
+          applyState(st, seq, epoch);
+          if (onConn) onConn('live');
+          return st;
+        } catch (err) {
+          refreshFailures++;
+          if (onConn && !rtConnected) {
+            onConn('reconnecting', err && err.message ? err.message : 'Server unreachable');
+          }
+          scheduleRetryRefresh();
+          return null;
+        } finally {
+          if (inFlightRefresh === p) inFlightRefresh = null;
+        }
+      })();
+      inFlightRefresh = p;
+      return p;
+    }
+
+    function scheduleRealtimeRefresh(payload) {
+      if (closed) return;
+      if (payload && payload.new && payload.new.updated_at && Number(payload.new.updated_at) <= latestUpdatedAt) {
+        return;
+      }
+      clearTimeout(rtDebounce);
+      rtDebounce = setTimeout(function () { refresh(true); }, 70);
+    }
+
+    function closeSse() {
+      if (es) {
+        try { es.close(); } catch (_) {}
+        es = null;
       }
     }
 
-    function connect() {
-      if (es) { try { es.close(); } catch (_) {} }
-      es = new EventSource('/api/events');
+    function closeRealtimeChannel() {
+      if (rtChannel && sbClient) {
+        try { sbClient.removeChannel(rtChannel); } catch (_) {}
+      }
+      rtChannel = null;
+      rtConnected = false;
+    }
+
+    function scheduleRealtimeReconnect(auctionId) {
+      clearTimeout(rtRetryTimer);
+      if (closed || rtRetries >= 8) return;
+      var delay = Math.min(15000, 1500 * Math.pow(2, rtRetries));
+      rtRetries++;
+      rtRetryTimer = setTimeout(function () {
+        reconnectRealtime(auctionId || rtAuctionId);
+      }, delay);
+    }
+
+    async function ensureRealtime(auctionId) {
+      if (closed || rtChannel || !auctionId) return;
+      rtAuctionId = auctionId;
+      try {
+        var results = await Promise.all([loadSupabaseSdk(), getCachedConfig()]);
+        var sdk = results[0];
+        var cfg = results[1];
+        if (closed || !sdk || !sdk.createClient || !cfg || !cfg.supabaseUrl || !cfg.supabasePublishableKey) {
+          connectSseFallback();
+          return;
+        }
+        if (!sbClient) {
+          sbClient = sdk.createClient(cfg.supabaseUrl, cfg.supabasePublishableKey, {
+            auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
+          });
+        }
+        var aucFilter = 'auction_id=eq.' + auctionId;
+        rtChannel = sbClient
+          .channel('auction-live-' + auctionId.slice(-8) + '-' + Math.random().toString(36).slice(2, 6))
+          .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'auctions', filter: 'id=eq.' + auctionId }, scheduleRealtimeRefresh)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'auction_settings', filter: aucFilter }, scheduleRealtimeRefresh)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'auction_sessions', filter: aucFilter }, scheduleRealtimeRefresh)
+          .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'bids', filter: aucFilter }, scheduleRealtimeRefresh)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions', filter: aucFilter }, scheduleRealtimeRefresh)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'teams', filter: aucFilter }, scheduleRealtimeRefresh)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'players', filter: aucFilter }, scheduleRealtimeRefresh)
+          .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'audit_logs', filter: aucFilter }, scheduleRealtimeRefresh)
+          .subscribe(function (status) {
+            if (closed) return;
+            if (status === 'SUBSCRIBED') {
+              rtConnected = true;
+              rtRetries = 0;
+              clearTimeout(rtRetryTimer);
+              closeSse();
+              if (onConn) onConn('live');
+            } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+              rtConnected = false;
+              closeRealtimeChannel();
+              connectSseFallback();
+              scheduleRealtimeReconnect(auctionId);
+            }
+          });
+      } catch (_) {
+        rtConnected = false;
+        connectSseFallback();
+        scheduleRealtimeReconnect(auctionId);
+      }
+    }
+
+    function reconnectRealtime(auctionId) {
+      closeRealtimeChannel();
+      ensureRealtime(auctionId || rtAuctionId);
+    }
+
+    function connectSseFallback() {
+      if (closed || rtConnected) return;
+      if (es && es.readyState !== 2) return;
+      closeSse();
+      var sseEpoch = authEpoch;
+      es = new EventSource('/api/events' + querySuffix());
       es.addEventListener('open', function () {
         if (onConn) onConn('live');
       });
       es.addEventListener('state', function (ev) {
+        if (sseEpoch !== authEpoch) return;
         try {
-          applyState(JSON.parse(ev.data));
+          var parsed = JSON.parse(ev.data);
+          applyState(parsed, null, sseEpoch);
           if (onConn) onConn('live');
         } catch (_) {}
       });
       es.addEventListener('error', function () {
-        if (onConn) onConn('reconnecting');
-        if (es && es.readyState === 2) {
-          try { es.close(); } catch (_) {}
-          es = null;
-        }
+        if (onConn && !rtConnected) onConn('reconnecting');
+        if (es && es.readyState === 2) closeSse();
       });
     }
 
-    window.addEventListener('online', function () {
-      refresh();
-      if (!es || es.readyState === 2) connect();
-    });
-    document.addEventListener('visibilitychange', function () {
+    function onOnline() {
+      refreshFailures = 0;
+      rtRetries = 0;
+      refresh(true);
+      if (!rtConnected) {
+        reconnectRealtime(rtAuctionId);
+        connectSseFallback();
+      }
+    }
+
+    function onVisibility() {
       if (!document.hidden) {
-        refresh();
-        if (!es || es.readyState === 2) connect();
+        refresh(false);
+        if (!rtConnected && rtAuctionId) reconnectRealtime(rtAuctionId);
       }
-    });
+    }
 
-    // Immediate initial state load + fast resync fallback if SSE disconnects/closes
-    refresh();
+    function onPageHide() {
+      close();
+    }
+
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+
+    // Single immediate initial state fetch (no competing duplicate SSE on startup)
+    refresh(true);
+
     pollTimer = setInterval(function () {
+      if (closed || rtConnected) return;
       if (!es || es.readyState === 2) {
-        refresh();
-        connect();
-      } else if (es.readyState !== 1) {
-        refresh();
+        connectSseFallback();
       }
-    }, 3000);
+    }, 6000);
 
-    connect();
+    function close() {
+      if (closed) return;
+      closed = true;
+      clearTimeout(rtDebounce);
+      clearTimeout(retryTimer);
+      clearTimeout(rtRetryTimer);
+      clearInterval(pollTimer);
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      closeSse();
+      closeRealtimeChannel();
+    }
+
     return {
-      refresh: refresh,
-      reconnect: connect,
+      refresh: function () { return refresh(true); },
+      noteState: function (st) {
+        if (st && st.updatedAt && Number(st.updatedAt) > latestUpdatedAt) {
+          latestUpdatedAt = Number(st.updatedAt);
+        }
+      },
+      resetAuthAndRefresh: function () {
+        authEpoch++;
+        appliedSeq = nextReqSeq;
+        inFlightRefresh = null;
+        closeSse();
+        return refresh(true).then(function (st) {
+          if (!rtConnected && rtAuctionId) connectSseFallback();
+          return st;
+        });
+      },
+      reconnect: function () {
+        authEpoch++;
+        closeSse();
+        reconnectRealtime(rtAuctionId);
+      },
       getClockOffset: function () { return clockOffset; },
-      close: function () {
-        clearInterval(pollTimer);
-        if (es) es.close();
-      }
+      close: close
     };
   }
 
@@ -214,26 +486,37 @@
 
   function renderTimerHtml(timer, clockOffset) {
     var t = computeDisplayRemaining(timer, clockOffset);
-    var sec = Math.ceil(t.ms / 1000);
+    var sec = Math.max(0, Math.ceil((Number(t.ms) || 0) / 1000));
     var cls = 'timerbox' + (t.status === 'expired' ? ' expired' : (t.status === 'running' && sec <= 5 ? ' urgent' : ''));
     var label = t.status === 'running' ? 'LIVE' : t.status.toUpperCase();
-    return '<div class="' + cls + '" data-timer-box>' +
+    var key = sec + '|' + t.status;
+    return '<div class="' + cls + '" data-timer-box data-timer-key="' + esc(key) + '">' +
       '<span>' + fmtTime(t.ms) + '</span>' +
       '<span class="chip ' + t.status + '">' + esc(label) + '</span>' +
       '</div>';
   }
 
+  function updateTimerDom(timer, clockOffset) {
+    var box = document.querySelector('[data-timer-box]');
+    if (!box || !timer) return;
+    var t = computeDisplayRemaining(timer, clockOffset);
+    var sec = Math.max(0, Math.ceil((Number(t.ms) || 0) / 1000));
+    var nextKey = sec + '|' + t.status;
+    if (box.dataset.timerKey === nextKey) return;
+    box.outerHTML = renderTimerHtml(timer, clockOffset);
+  }
+
   function renderAvatar(name, imageUrl, colorIdx, large) {
     var cls = 'pavatar' + (large ? ' lg' : '');
     if (imageUrl) {
-      return '<div class="' + cls + '"><img src="' + esc(imageUrl) + '" alt="' + esc(name) + '"></div>';
+      return '<div class="' + cls + '"><img src="' + esc(imageUrl) + '" alt="' + esc(name) + '" loading="lazy" decoding="async"></div>';
     }
     return '<div class="' + cls + '" style="border-color:' + tcolor(colorIdx || 0) + '">' + esc(initials(name)) + '</div>';
   }
 
   function renderTeamAvatar(t) {
     if (t.logoUrl) {
-      return '<span class="avatar"><img src="' + esc(t.logoUrl) + '" alt="' + esc(t.name) + '"></span>';
+      return '<span class="avatar"><img src="' + esc(t.logoUrl) + '" alt="' + esc(t.name) + '" loading="lazy" decoding="async"></span>';
     }
     return '<span class="avatar" style="background:' + tcolor(t.colorIndex) + '">' + esc(t.shortCode || initials(t.name)) + '</span>';
   }
@@ -295,7 +578,7 @@
     }).join('') + '</div>';
 
     var playerSection = '';
-    if (!opts.hidePlayerRankings) {
+    if (!opts.hidePlayerRankings && Array.isArray(a.playerRows)) {
       var pRows = a.playerRows.map(function (r) {
         var valTxt = r.valueRatio != null ? r.valueRatio.toFixed(2) + 'x' : '—';
         var valCls = r.valueRatio != null ? (r.valueRatio >= 1.15 ? 'good' : (r.valueRatio < 0.85 ? 'warn' : '')) : '';
@@ -348,12 +631,16 @@
     csvCell: csvCell,
     toast: toast,
     api: api,
+    skeletonHtml: skeletonHtml,
+    safeRender: safeRender,
+    installGlobalErrorHandlers: installGlobalErrorHandlers,
     initDialogFallback: initDialogFallback,
     sortBtn: sortBtn,
     bindSortableTables: bindSortableTables,
     createRealtimeSync: createRealtimeSync,
     computeDisplayRemaining: computeDisplayRemaining,
     renderTimerHtml: renderTimerHtml,
+    updateTimerDom: updateTimerDom,
     renderAvatar: renderAvatar,
     renderTeamAvatar: renderTeamAvatar,
     renderAnalysisHtml: renderAnalysisHtml

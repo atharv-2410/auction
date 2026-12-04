@@ -33,6 +33,9 @@
       var latestState = null;
       var lastBid = null;
 
+      app.innerHTML = PAD.skeletonHtml('Loading live auction display');
+      PAD.installGlobalErrorHandlers();
+
       function setConn(status, errMsg) {
         connChip.textContent = status === 'live' ? 'Live Broadcast' : 'Reconnecting…';
         connChip.className = 'chip ' + (status === 'live' ? 'live' : 'warn');
@@ -130,15 +133,12 @@
 
       var sync = PAD.createRealtimeSync(function (st) {
         latestState = st;
-        render(st);
-      }, setConn);
+        PAD.safeRender(app, function () { render(st); }, function () { sync.refresh(); });
+      }, setConn, { scope: 'public' });
 
       setInterval(function () {
         if (!latestState) return;
-        var box = document.querySelector('[data-timer-box]');
-        if (box) {
-          box.outerHTML = PAD.renderTimerHtml(latestState.timer, sync.getClockOffset());
-        }
+        PAD.updateTimerDom(latestState.timer, sync.getClockOffset());
       }, 200);
     })();
   </script>

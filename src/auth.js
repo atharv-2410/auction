@@ -1,6 +1,9 @@
 const crypto = require('node:crypto');
+const { throwIfSupabaseError } = require('./supabase');
 
 const SESSION_COOKIE = 'pad_session';
+const TEAM_SESSION_COOKIE = 'pad_team_session';
+const ADMIN_SESSION_COOKIE = 'pad_admin_session';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 function uid(prefix = '') {
@@ -38,22 +41,56 @@ function hashToken(token) {
 }
 
 function parseCookies(req) {
-  const header = req.headers.cookie || '';
+  const header = (req && req.headers && req.headers.cookie) || '';
   const out = {};
   for (const part of header.split(';')) {
     const idx = part.indexOf('=');
     if (idx < 0) continue;
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    if (key) out[key] = decodeURIComponent(val);
+    if (key) {
+      try { out[key] = decodeURIComponent(val); } catch (_) { out[key] = val; }
+    }
   }
   return out;
 }
 
-function formatSessionCookie(token, req, maxAgeSec) {
+function cookieNameForRole(role) {
+  if (role === 'admin') return ADMIN_SESSION_COOKIE;
+  if (role === 'team') return TEAM_SESSION_COOKIE;
+  return SESSION_COOKIE;
+}
+
+function extractSessionToken(req, scope = '') {
+  if (scope === 'public') return { token: null, tokenHash: null, cookieName: null };
+  const cookies = parseCookies(req);
+
+  let ordered;
+  if (scope === 'admin') {
+    ordered = [ADMIN_SESSION_COOKIE, SESSION_COOKIE];
+  } else if (scope === 'team') {
+    ordered = [TEAM_SESSION_COOKIE, SESSION_COOKIE];
+  } else {
+    const referer = String((req && req.headers && req.headers.referer) || '');
+    if (/\/admin(\b|$)/i.test(referer)) {
+      ordered = [ADMIN_SESSION_COOKIE, TEAM_SESSION_COOKIE, SESSION_COOKIE];
+    } else {
+      ordered = [TEAM_SESSION_COOKIE, ADMIN_SESSION_COOKIE, SESSION_COOKIE];
+    }
+  }
+
+  for (const name of ordered) {
+    if (cookies[name]) {
+      return { token: cookies[name], tokenHash: hashToken(cookies[name]), cookieName: name };
+    }
+  }
+  return { token: null, tokenHash: null, cookieName: null };
+}
+
+function formatSessionCookie(token, req, maxAgeSec, cookieName = SESSION_COOKIE) {
   const isHttps = req && (req.socket?.encrypted || req.headers['x-forwarded-proto'] === 'https');
   const parts = [
-    `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    `${cookieName}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
     'SameSite=Lax',
@@ -63,45 +100,144 @@ function formatSessionCookie(token, req, maxAgeSec) {
   return parts.join('; ');
 }
 
-async function createSession(db, { role, teamId = null, adminId = null }) {
+function formatClearAllCookies(req, scope = '') {
+  if (scope === 'admin') {
+    return [
+      formatSessionCookie('', req, 0, ADMIN_SESSION_COOKIE),
+      formatSessionCookie('', req, 0, SESSION_COOKIE)
+    ];
+  }
+  if (scope === 'team') {
+    return [
+      formatSessionCookie('', req, 0, TEAM_SESSION_COOKIE),
+      formatSessionCookie('', req, 0, SESSION_COOKIE)
+    ];
+  }
+  return [
+    formatSessionCookie('', req, 0, TEAM_SESSION_COOKIE),
+    formatSessionCookie('', req, 0, ADMIN_SESSION_COOKIE),
+    formatSessionCookie('', req, 0, SESSION_COOKIE)
+  ];
+}
+
+async function createSession(supabase, { role, teamId = null, adminId = null, profileId = null }) {
   const token = crypto.randomBytes(32).toString('hex');
   const tokenHash = hashToken(token);
   const now = Date.now();
   const expiresAt = now + SESSION_TTL_MS;
-  await db.run(`
-    INSERT INTO sessions (token_hash, role, team_id, admin_id, created_at, expires_at, revoked)
-    VALUES (?, ?, ?, ?, ?, ?, 0)
-  `, [tokenHash, role, teamId, adminId, now, expiresAt]);
-  return { token, expiresAt };
+  const { error } = await supabase
+    .from('auth_sessions')
+    .insert({
+      token_hash: tokenHash,
+      role,
+      team_id: teamId,
+      admin_id: adminId,
+      profile_id: profileId,
+      created_at: now,
+      expires_at: expiresAt,
+      revoked: false
+    });
+  throwIfSupabaseError(error);
+  return { token, expiresAt, cookieName: cookieNameForRole(role) };
 }
 
-async function getSession(db, req) {
-  const cookies = parseCookies(req);
-  const token = cookies[SESSION_COOKIE];
-  if (!token) return null;
-  const tokenHash = hashToken(token);
+async function getSession(supabase, req, scope = '') {
+  const { tokenHash } = extractSessionToken(req, scope);
+  if (!tokenHash) return null;
   const now = Date.now();
-  const row = await db.get(`
-    SELECT s.token_hash, s.role, s.team_id, s.admin_id, s.expires_at,
-           t.name AS team_name, t.short_code AS team_short_code, t.color_index AS team_color_index
-    FROM sessions s
-    LEFT JOIN teams t ON t.id = s.team_id
-    WHERE s.token_hash = ? AND s.revoked = 0 AND s.expires_at > ?
-  `, [tokenHash, now]);
+
+  const { data: row, error } = await supabase
+    .from('auth_sessions')
+    .select('token_hash, role, team_id, admin_id, profile_id, expires_at')
+    .eq('token_hash', tokenHash)
+    .eq('revoked', false)
+    .gt('expires_at', now)
+    .maybeSingle();
+  throwIfSupabaseError(error);
+
   if (!row) return null;
+  if (scope && scope !== 'public' && row.role !== scope) return null;
   if (row.role === 'team' && !row.team_id) return null;
-  return row;
+
+  // Transparent sliding refresh when < 50% TTL left
+  let expiresAt = Number(row.expires_at);
+  let refreshed = false;
+  if (expiresAt - now < SESSION_TTL_MS / 2) {
+    expiresAt = now + SESSION_TTL_MS;
+    await supabase
+      .from('auth_sessions')
+      .update({ expires_at: expiresAt })
+      .eq('token_hash', tokenHash);
+    refreshed = true;
+  }
+
+  let teamName = null;
+  let teamShortCode = null;
+  let teamColorIndex = null;
+  if (row.team_id) {
+    const { data: team, error: teamErr } = await supabase
+      .from('teams')
+      .select('name, short_code, color_index')
+      .eq('id', row.team_id)
+      .maybeSingle();
+    throwIfSupabaseError(teamErr);
+    if (team) {
+      teamName = team.name;
+      teamShortCode = team.short_code;
+      teamColorIndex = team.color_index;
+    }
+  }
+
+  return {
+    token_hash: row.token_hash,
+    role: row.role,
+    team_id: row.team_id,
+    admin_id: row.admin_id,
+    profile_id: row.profile_id,
+    expires_at: expiresAt,
+    refreshed,
+    team_name: teamName,
+    team_short_code: teamShortCode,
+    team_color_index: teamColorIndex
+  };
 }
 
-async function revokeSession(db, req) {
+async function revokeSession(supabase, req, scope = '') {
   const cookies = parseCookies(req);
-  const token = cookies[SESSION_COOKIE];
-  if (!token) return;
-  await db.run('UPDATE sessions SET revoked = 1 WHERE token_hash = ?', [hashToken(token)]);
+  const targets = [];
+  if (scope === 'admin') {
+    if (cookies[ADMIN_SESSION_COOKIE]) targets.push(cookies[ADMIN_SESSION_COOKIE]);
+  } else if (scope === 'team') {
+    if (cookies[TEAM_SESSION_COOKIE]) targets.push(cookies[TEAM_SESSION_COOKIE]);
+  } else {
+    for (const key of [TEAM_SESSION_COOKIE, ADMIN_SESSION_COOKIE, SESSION_COOKIE]) {
+      if (cookies[key]) targets.push(cookies[key]);
+    }
+  }
+  if (targets.length) {
+    const hashes = [...new Set(targets.map(hashToken))];
+    const { error } = await supabase
+      .from('auth_sessions')
+      .update({ revoked: true })
+      .in('token_hash', hashes);
+    throwIfSupabaseError(error);
+  }
+  if ((scope === 'admin' || scope === 'team') && cookies[SESSION_COOKIE]) {
+    const { error: legErr } = await supabase
+      .from('auth_sessions')
+      .update({ revoked: true })
+      .eq('token_hash', hashToken(cookies[SESSION_COOKIE]))
+      .eq('role', scope);
+    throwIfSupabaseError(legErr);
+  }
 }
 
-async function revokeTeamSessions(db, teamId) {
-  await db.run('UPDATE sessions SET revoked = 1 WHERE team_id = ?', [teamId]);
+async function revokeTeamSessions(supabase, teamId) {
+  const { error } = await supabase
+    .from('auth_sessions')
+    .update({ revoked: true })
+    .eq('team_id', teamId);
+  throwIfSupabaseError(error);
 }
 
 function getClientIp(req) {
@@ -112,53 +248,81 @@ function getClientIp(req) {
   return req.socket?.remoteAddress || 'unknown';
 }
 
-async function checkRateLimit(db, scopeKey, maxFailures = 5, windowMs = 60_000, lockMs = 60_000) {
+async function checkRateLimit(supabase, scopeKey, maxFailures = 5, windowMs = 60_000, lockMs = 60_000) {
   const now = Date.now();
-  const row = await db.get('SELECT failures, window_start, locked_until FROM auth_rate_limits WHERE scope_key = ?', [scopeKey]);
+  const { data: row, error } = await supabase
+    .from('auth_rate_limits')
+    .select('failures, window_start, locked_until')
+    .eq('scope_key', scopeKey)
+    .maybeSingle();
+  throwIfSupabaseError(error);
+
   if (!row) return { allowed: true, retryAfterSec: 0 };
-  if (row.locked_until && row.locked_until > now) {
-    return { allowed: false, retryAfterSec: Math.ceil((row.locked_until - now) / 1000) };
+  if (row.locked_until && Number(row.locked_until) > now) {
+    return { allowed: false, retryAfterSec: Math.ceil((Number(row.locked_until) - now) / 1000) };
   }
-  if (now - row.window_start > windowMs) {
-    await db.run('DELETE FROM auth_rate_limits WHERE scope_key = ?', [scopeKey]);
+  if (now - Number(row.window_start) > windowMs) {
+    const { error: delErr } = await supabase.from('auth_rate_limits').delete().eq('scope_key', scopeKey);
+    throwIfSupabaseError(delErr);
     return { allowed: true, retryAfterSec: 0 };
   }
-  if (row.failures >= maxFailures) {
+  if (Number(row.failures) >= maxFailures) {
     const lockedUntil = now + lockMs;
-    await db.run('UPDATE auth_rate_limits SET locked_until = ? WHERE scope_key = ?', [lockedUntil, scopeKey]);
+    const { error: updErr } = await supabase
+      .from('auth_rate_limits')
+      .update({ locked_until: lockedUntil })
+      .eq('scope_key', scopeKey);
+    throwIfSupabaseError(updErr);
     return { allowed: false, retryAfterSec: Math.ceil(lockMs / 1000) };
   }
   return { allowed: true, retryAfterSec: 0 };
 }
 
-async function recordAuthFailure(db, scopeKey, maxFailures = 5, windowMs = 60_000, lockMs = 60_000) {
+async function recordAuthFailure(supabase, scopeKey, maxFailures = 5, windowMs = 60_000, lockMs = 60_000) {
   const now = Date.now();
-  const row = await db.get('SELECT failures, window_start FROM auth_rate_limits WHERE scope_key = ?', [scopeKey]);
-  if (!row || (now - row.window_start > windowMs)) {
-    await db.run(`
-      INSERT INTO auth_rate_limits (scope_key, failures, window_start, locked_until)
-      VALUES (?, 1, ?, NULL)
-      ON CONFLICT(scope_key) DO UPDATE SET failures = 1, window_start = excluded.window_start, locked_until = NULL
-    `, [scopeKey, now]);
+  const { data: row, error } = await supabase
+    .from('auth_rate_limits')
+    .select('failures, window_start')
+    .eq('scope_key', scopeKey)
+    .maybeSingle();
+  throwIfSupabaseError(error);
+
+  if (!row || (now - Number(row.window_start) > windowMs)) {
+    const { error: upErr } = await supabase
+      .from('auth_rate_limits')
+      .upsert({ scope_key: scopeKey, failures: 1, window_start: now, locked_until: null }, { onConflict: 'scope_key' });
+    throwIfSupabaseError(upErr);
     return;
   }
-  const next = row.failures + 1;
+
+  const next = Number(row.failures) + 1;
   const lockedUntil = next >= maxFailures ? now + lockMs : null;
-  await db.run('UPDATE auth_rate_limits SET failures = ?, locked_until = ? WHERE scope_key = ?', [next, lockedUntil, scopeKey]);
+  const { error: updErr } = await supabase
+    .from('auth_rate_limits')
+    .update({ failures: next, locked_until: lockedUntil })
+    .eq('scope_key', scopeKey);
+  throwIfSupabaseError(updErr);
 }
 
-async function clearAuthFailures(db, scopeKey) {
-  await db.run('DELETE FROM auth_rate_limits WHERE scope_key = ?', [scopeKey]);
+async function clearAuthFailures(supabase, scopeKey) {
+  const { error } = await supabase.from('auth_rate_limits').delete().eq('scope_key', scopeKey);
+  throwIfSupabaseError(error);
 }
 
 module.exports = {
   SESSION_COOKIE,
+  TEAM_SESSION_COOKIE,
+  ADMIN_SESSION_COOKIE,
   SESSION_TTL_MS,
   uid,
   hashPin,
   verifyPin,
   generatePin,
+  hashToken,
+  cookieNameForRole,
+  extractSessionToken,
   formatSessionCookie,
+  formatClearAllCookies,
   createSession,
   getSession,
   revokeSession,

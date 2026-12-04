@@ -5,13 +5,13 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/auction.test.js"
+    "test": "node test/auction.test.js",
+    "test:live": "node test/live-supabase.test.js"
   },
   "engines": {
     "node": "24.x"
   },
   "dependencies": {
-    "@vercel/functions": "^3.12.1",
-    "pg": "^8.23.1"
+    "@supabase/supabase-js": "2.120.0"
   }
 }

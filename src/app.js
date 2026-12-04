@@ -2,9 +2,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   SESSION_TTL_MS,
+  TEAM_SESSION_COOKIE,
+  ADMIN_SESSION_COOKIE,
   verifyPin,
   hashPin,
+  cookieNameForRole,
+  extractSessionToken,
   formatSessionCookie,
+  formatClearAllCookies,
   createSession,
   getSession,
   revokeSession,
@@ -15,6 +20,7 @@ const {
 } = require('./auth');
 const {
   AuctionError,
+  buildStateFromRpc,
   buildStateFor,
   listPublicTeams,
   placeBid,
@@ -28,6 +34,11 @@ const {
   adminManagePlayers,
   adminResetAuction
 } = require('./auction');
+const {
+  getSupabaseConfig,
+  getSupabaseClient,
+  throwIfSupabaseError
+} = require('./supabase');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -92,19 +103,48 @@ function checkSameOrigin(req) {
 }
 
 function createAppHandler(options = {}) {
-  const { getDb, publicDir = path.join(__dirname, '..', 'public'), isServerless = false } = options;
+  const {
+    getSupabase = async () => getSupabaseClient(),
+    publicDir = path.join(__dirname, '..', 'public'),
+    isServerless = false
+  } = options;
   const sseClients = new Set();
 
-  async function broadcastState(db, eventName = 'state') {
-    if (isServerless) return;
+  async function resolveState(supabase, req, scope = '', reqOptions = {}) {
+    const extracted = extractSessionToken(req, scope);
+    if (typeof supabase.rpc === 'function') {
+      try {
+        const result = await buildStateFromRpc(supabase, extracted.tokenHash, scope, reqOptions);
+        return { ...result, extracted };
+      } catch (err) {
+        // Fallback if mock Supabase does not implement get_state_snapshot RPC
+        if (err && err.code !== 'UNKNOWN_RPC') throw err;
+      }
+    }
+    const session = await getSession(supabase, req, scope);
+    const payload = await buildStateFor(supabase, session, reqOptions);
+    return {
+      payload,
+      sessionMeta: session ? { refreshed: session.refreshed, role: session.role } : null,
+      extracted
+    };
+  }
+
+  function refreshHeaderIfNeeded(req, sessionMeta, extracted) {
+    if (!sessionMeta || !sessionMeta.refreshed || !extracted || !extracted.token) return {};
+    const name = extracted.cookieName || cookieNameForRole(sessionMeta.role);
+    return { 'Set-Cookie': formatSessionCookie(extracted.token, req, Math.floor(SESSION_TTL_MS / 1000), name) };
+  }
+
+  async function broadcastState(supabase, eventName = 'state') {
+    if (isServerless || !sseClients.size) return;
     for (const client of sseClients) {
       if (client.res.writableEnded) {
         sseClients.delete(client);
         continue;
       }
       try {
-        const session = await getSession(db, client.req);
-        const payload = await buildStateFor(db, session);
+        const { payload } = await resolveState(supabase, client.req, client.scope);
         client.res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
       } catch (_) {
         sseClients.delete(client);
@@ -126,7 +166,7 @@ function createAppHandler(options = {}) {
           sseClients.delete(client);
         }
       }
-    }, 15000);
+    }, 20000);
     heartbeat.unref();
   }
 
@@ -142,12 +182,16 @@ function createAppHandler(options = {}) {
         return res.end('Not found');
       }
       const ext = path.extname(filePath);
+      const isVendor = fileRel.replace(/\\/g, '/').startsWith('vendor/');
+      const cacheControl = ext === '.html'
+        ? 'no-cache'
+        : (isVendor ? 'public, max-age=31536000, immutable' : 'public, max-age=300, stale-while-revalidate=86400');
       res.writeHead(200, {
         'Content-Type': MIME[ext] || 'application/octet-stream',
         'X-Content-Type-Options': 'nosniff',
         'X-Frame-Options': 'SAMEORIGIN',
         'Referrer-Policy': 'strict-origin-when-cross-origin',
-        'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300'
+        'Cache-Control': cacheControl
       });
       res.end(data);
     });
@@ -161,6 +205,7 @@ function createAppHandler(options = {}) {
       pathname = sub ? `/api/${sub}` : '/api';
     }
     const method = req.method || 'GET';
+    const scopeParam = String(urlObj.searchParams.get('scope') || '').trim();
 
     try {
       if (!isServerless) {
@@ -178,29 +223,68 @@ function createAppHandler(options = {}) {
         }
       }
 
+      if (method === 'GET' && pathname === '/api/config') {
+        const cfg = getSupabaseConfig();
+        return sendJson(res, 200, {
+          supabaseUrl: cfg.supabaseUrl,
+          supabasePublishableKey: cfg.supabasePublishableKey
+        });
+      }
+
       if (method === 'POST' && !checkSameOrigin(req)) {
         return sendJson(res, 403, { error: 'Origin mismatch', code: 'CSRF_BLOCKED' });
       }
 
-      const db = await getDb();
-      const session = await getSession(db, req);
+      const supabase = await getSupabase();
 
       if (method === 'GET' && pathname === '/api/health') {
+        const { data: activeRow, error: healthErr } = await supabase
+          .from('auctions')
+          .select('id')
+          .eq('is_active', true)
+          .limit(1)
+          .maybeSingle();
+        if (healthErr) {
+          return sendJson(res, 503, {
+            ok: false,
+            mode: isServerless ? 'vercel' : 'node',
+            storage: 'supabase',
+            ephemeral: false,
+            error: healthErr.message,
+            serverTime: Date.now()
+          });
+        }
         return sendJson(res, 200, {
           ok: true,
           mode: isServerless ? 'vercel' : 'node',
-          storage: db.storageType,
-          ephemeral: Boolean(db.ephemeral),
+          storage: 'supabase',
+          ephemeral: false,
+          hasActiveAuction: Boolean(activeRow),
           serverTime: Date.now()
         });
       }
 
       if (method === 'GET' && pathname === '/api/teams') {
-        return sendJson(res, 200, { teams: await listPublicTeams(db) });
+        return sendJson(res, 200, { teams: await listPublicTeams(supabase) });
+      }
+
+      if (method === 'GET' && pathname === '/api/state') {
+        const bidsLimit = parseInt(urlObj.searchParams.get('bidsLimit') || '50', 10);
+        const { payload, sessionMeta, extracted } = await resolveState(supabase, req, scopeParam, {
+          bidsLimit: Number.isFinite(bidsLimit) ? bidsLimit : 50
+        });
+        const extra = refreshHeaderIfNeeded(req, sessionMeta, extracted);
+        return sendJson(res, 200, payload, extra);
       }
 
       if (method === 'GET' && pathname === '/api/auth/me') {
+        const session = await getSession(supabase, req, scopeParam);
         if (!session) return sendJson(res, 200, { authenticated: false, role: 'public' });
+        const cookieName = cookieNameForRole(session.role);
+        const extracted = extractSessionToken(req, scopeParam || session.role);
+        const extra = session.refreshed && extracted.token
+          ? { 'Set-Cookie': formatSessionCookie(extracted.token, req, Math.floor(SESSION_TTL_MS / 1000), cookieName) }
+          : {};
         return sendJson(res, 200, {
           authenticated: true,
           role: session.role,
@@ -208,14 +292,14 @@ function createAppHandler(options = {}) {
           teamName: session.team_name || null,
           teamShortCode: session.team_short_code || null,
           teamColorIndex: session.team_color_index != null ? Number(session.team_color_index) : null
-        });
+        }, extra);
       }
 
       if (method === 'POST' && pathname === '/api/auth/team-signup') {
         const body = await readJsonBody(req);
         const ip = getClientIp(req);
         const scope = `signup:${ip}`;
-        const rl = await checkRateLimit(db, scope, 10, 60_000, 60_000);
+        const rl = await checkRateLimit(supabase, scope, 10, 60_000, 60_000);
         if (!rl.allowed) {
           return sendJson(
             res,
@@ -225,12 +309,16 @@ function createAppHandler(options = {}) {
           );
         }
         try {
-          const created = await signupTeam(db, body);
-          await clearAuthFailures(db, scope);
-          await revokeSession(db, req);
-          const { token } = await createSession(db, { role: 'team', teamId: created.teamId });
-          const cookie = formatSessionCookie(token, req, Math.floor(SESSION_TTL_MS / 1000));
-          await broadcastState(db, 'state');
+          const created = await signupTeam(supabase, body);
+          await clearAuthFailures(supabase, scope);
+          await revokeSession(supabase, req, 'team');
+          const { token } = await createSession(supabase, {
+            role: 'team',
+            teamId: created.teamId,
+            profileId: `prof_${created.teamId}`
+          });
+          const cookie = formatSessionCookie(token, req, Math.floor(SESSION_TTL_MS / 1000), TEAM_SESSION_COOKIE);
+          await broadcastState(supabase, 'state');
           return sendJson(
             res,
             201,
@@ -239,7 +327,7 @@ function createAppHandler(options = {}) {
           );
         } catch (err) {
           if (err instanceof AuctionError && err.status === 400) {
-            await recordAuthFailure(db, scope, 10, 60_000, 60_000);
+            await recordAuthFailure(supabase, scope, 10, 60_000, 60_000);
           }
           throw err;
         }
@@ -257,7 +345,7 @@ function createAppHandler(options = {}) {
         const ip = getClientIp(req);
         const scopeKey = teamId || teamName.toLowerCase();
         const scope = `team:${ip}:${scopeKey}`;
-        const rl = await checkRateLimit(db, scope);
+        const rl = await checkRateLimit(supabase, scope);
         if (!rl.allowed) {
           return sendJson(
             res,
@@ -267,31 +355,34 @@ function createAppHandler(options = {}) {
           );
         }
 
-        const row = teamId
-          ? await db.get(`
-              SELECT t.id, t.name, tc.pin_hash
-              FROM teams t
-              JOIN team_credentials tc ON tc.team_id = t.id
-              JOIN auctions a ON a.id = t.auction_id
-              WHERE t.id = ? AND a.is_active = 1
-            `, [teamId])
-          : await db.get(`
-              SELECT t.id, t.name, tc.pin_hash
-              FROM teams t
-              JOIN team_credentials tc ON tc.team_id = t.id
-              JOIN auctions a ON a.id = t.auction_id
-              WHERE LOWER(t.name) = LOWER(?) AND a.is_active = 1
-            `, [teamName]);
+        let query = supabase
+          .from('teams')
+          .select('id, name, profile_id, auctions!inner(is_active), team_credentials!inner(pin_hash)')
+          .eq('auctions.is_active', true);
+        if (teamId) {
+          query = query.eq('id', teamId);
+        }
+        const { data: teamRows, error: teamErr } = await query;
+        throwIfSupabaseError(teamErr, AuctionError);
 
-        if (!row || !verifyPin(pin, row.pin_hash)) {
-          await recordAuthFailure(db, scope);
+        const row = teamId
+          ? (teamRows && teamRows[0]) || null
+          : (teamRows || []).find((r) => String(r.name || '').toLowerCase() === teamName.toLowerCase()) || null;
+        const cred = row ? (Array.isArray(row.team_credentials) ? row.team_credentials[0] : row.team_credentials) : null;
+
+        if (!row || !cred || !verifyPin(pin, cred.pin_hash)) {
+          await recordAuthFailure(supabase, scope);
           return sendJson(res, 401, { error: 'Invalid team PIN', code: 'INVALID_PIN' });
         }
 
-        await clearAuthFailures(db, scope);
-        await revokeSession(db, req);
-        const { token } = await createSession(db, { role: 'team', teamId: row.id });
-        const cookie = formatSessionCookie(token, req, Math.floor(SESSION_TTL_MS / 1000));
+        await clearAuthFailures(supabase, scope);
+        await revokeSession(supabase, req, 'team');
+        const { token } = await createSession(supabase, {
+          role: 'team',
+          teamId: row.id,
+          profileId: row.profile_id || null
+        });
+        const cookie = formatSessionCookie(token, req, Math.floor(SESSION_TTL_MS / 1000), TEAM_SESSION_COOKIE);
         return sendJson(res, 200, { ok: true, role: 'team', teamId: row.id, teamName: row.name }, { 'Set-Cookie': cookie });
       }
 
@@ -304,7 +395,7 @@ function createAppHandler(options = {}) {
 
         const ip = getClientIp(req);
         const scope = `admin:${ip}`;
-        const rl = await checkRateLimit(db, scope);
+        const rl = await checkRateLimit(supabase, scope);
         if (!rl.allowed) {
           return sendJson(
             res,
@@ -314,27 +405,36 @@ function createAppHandler(options = {}) {
           );
         }
 
-        const admin = await db.get("SELECT id, pin_hash FROM admin_accounts WHERE username = 'admin' LIMIT 1");
+        const { data: admin, error: admErr } = await supabase
+          .from('admin_accounts')
+          .select('id, pin_hash, profile_id')
+          .eq('username', 'admin')
+          .limit(1)
+          .maybeSingle();
+        throwIfSupabaseError(admErr, AuctionError);
+
         if (!admin || !verifyPin(pin, admin.pin_hash)) {
-          await recordAuthFailure(db, scope);
+          await recordAuthFailure(supabase, scope);
           return sendJson(res, 401, { error: 'Invalid admin PIN', code: 'INVALID_PIN' });
         }
 
-        await clearAuthFailures(db, scope);
-        await revokeSession(db, req);
-        const { token } = await createSession(db, { role: 'admin', adminId: admin.id });
-        const cookie = formatSessionCookie(token, req, Math.floor(SESSION_TTL_MS / 1000));
+        await clearAuthFailures(supabase, scope);
+        await revokeSession(supabase, req, 'admin');
+        const { token } = await createSession(supabase, {
+          role: 'admin',
+          adminId: admin.id,
+          profileId: admin.profile_id || null
+        });
+        const cookie = formatSessionCookie(token, req, Math.floor(SESSION_TTL_MS / 1000), ADMIN_SESSION_COOKIE);
         return sendJson(res, 200, { ok: true, role: 'admin' }, { 'Set-Cookie': cookie });
       }
 
       if (method === 'POST' && pathname === '/api/auth/logout') {
-        await revokeSession(db, req);
-        const clearCookie = formatSessionCookie('', req, 0);
-        return sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearCookie });
-      }
-
-      if (method === 'GET' && pathname === '/api/state') {
-        return sendJson(res, 200, await buildStateFor(db, session));
+        const body = await readJsonBody(req).catch(() => ({}));
+        const logoutScope = String(body.scope || scopeParam || '').trim();
+        await revokeSession(supabase, req, logoutScope);
+        const clearCookies = formatClearAllCookies(req, logoutScope);
+        return sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearCookies });
       }
 
       if (method === 'GET' && pathname === '/api/events') {
@@ -345,30 +445,34 @@ function createAppHandler(options = {}) {
           'X-Content-Type-Options': 'nosniff'
         });
 
-        const initial = await buildStateFor(db, session);
+        const { payload: initial } = await resolveState(supabase, req, scopeParam);
         res.write(`event: state\ndata: ${JSON.stringify(initial)}\n\n`);
 
         if (!isServerless) {
-          const client = { req, res };
+          const client = { req, res, scope: scopeParam };
           sseClients.add(client);
           req.on('close', () => { sseClients.delete(client); });
           return;
         }
 
-        // Serverless DB-backed SSE loop (~20s per connection before clean EventSource reconnect)
+        // Serverless SSE fallback (2500ms interval, 20s max window)
         let lastUpdatedAt = initial.updatedAt;
         let closed = false;
         req.on('close', () => { closed = true; });
         const deadline = Date.now() + 20000;
         while (!closed && !res.writableEnded && Date.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 750));
+          await new Promise((r) => setTimeout(r, 2500));
           if (closed || res.writableEnded) break;
-          const row = await db.get('SELECT updated_at FROM auctions WHERE is_active = 1 LIMIT 1');
+          const { data: row } = await supabase
+            .from('auctions')
+            .select('updated_at')
+            .eq('is_active', true)
+            .limit(1)
+            .maybeSingle();
           const curUpdated = row ? Number(row.updated_at) : 0;
           if (curUpdated !== lastUpdatedAt) {
             lastUpdatedAt = curUpdated;
-            const curSession = await getSession(db, req);
-            const nextState = await buildStateFor(db, curSession);
+            const { payload: nextState } = await resolveState(supabase, req, scopeParam);
             res.write(`event: state\ndata: ${JSON.stringify(nextState)}\n\n`);
           } else {
             res.write(`: ping ${Date.now()}\n\n`);
@@ -379,6 +483,7 @@ function createAppHandler(options = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/bids') {
+        const session = (await getSession(supabase, req, 'team')) || (await getSession(supabase, req, 'admin'));
         if (!session) {
           return sendJson(res, 401, { error: 'Authentication required', code: 'UNAUTHENTICATED' });
         }
@@ -387,15 +492,17 @@ function createAppHandler(options = {}) {
         }
         const body = await readJsonBody(req);
         try {
-          const result = await placeBid(db, session.team_id, body.expectedBid);
-          await broadcastState(db, 'state');
-          return sendJson(res, 200, { ok: true, bid: result, state: await buildStateFor(db, session) });
+          const result = await placeBid(supabase, session.team_id, body.expectedBid);
+          await broadcastState(supabase, 'state');
+          const { payload } = await resolveState(supabase, req, 'team');
+          return sendJson(res, 200, { ok: true, bid: result, state: payload });
         } catch (err) {
           if (err instanceof AuctionError && err.status === 409) {
+            const { payload } = await resolveState(supabase, req, 'team');
             return sendJson(res, 409, {
               error: err.message,
               code: err.code,
-              state: await buildStateFor(db, session)
+              state: payload
             });
           }
           throw err;
@@ -403,6 +510,7 @@ function createAppHandler(options = {}) {
       }
 
       if (pathname.startsWith('/api/admin/')) {
+        const session = (await getSession(supabase, req, 'admin')) || (await getSession(supabase, req, 'team'));
         if (!session) {
           return sendJson(res, 401, { error: 'Admin authentication required', code: 'UNAUTHENTICATED' });
         }
@@ -413,51 +521,59 @@ function createAppHandler(options = {}) {
         const body = await readJsonBody(req);
 
         if (method === 'POST' && pathname === '/api/admin/lifecycle') {
-          await adminLifecycle(db, body.action);
-          await broadcastState(db, 'state');
-          return sendJson(res, 200, { ok: true, state: await buildStateFor(db, session) });
+          await adminLifecycle(supabase, body.action);
+          await broadcastState(supabase, 'state');
+          const { payload } = await resolveState(supabase, req, 'admin');
+          return sendJson(res, 200, { ok: true, state: payload });
         }
 
         if (method === 'POST' && pathname === '/api/admin/lot/select') {
-          const resLot = await adminSelectPlayer(db, body.playerId || null, Boolean(body.autoOpen));
-          await broadcastState(db, 'state');
-          return sendJson(res, 200, { ok: true, lot: resLot, state: await buildStateFor(db, session) });
+          const resLot = await adminSelectPlayer(supabase, body.playerId || null, Boolean(body.autoOpen));
+          await broadcastState(supabase, 'state');
+          const { payload } = await resolveState(supabase, req, 'admin');
+          return sendJson(res, 200, { ok: true, lot: resLot, state: payload });
         }
 
         if (method === 'POST' && pathname === '/api/admin/lot/resolve') {
-          await adminResolveLot(db, body.resolution);
-          await broadcastState(db, 'state');
-          return sendJson(res, 200, { ok: true, state: await buildStateFor(db, session) });
+          await adminResolveLot(supabase, body.resolution);
+          await broadcastState(supabase, 'state');
+          const { payload } = await resolveState(supabase, req, 'admin');
+          return sendJson(res, 200, { ok: true, state: payload });
         }
 
         if (method === 'POST' && pathname === '/api/admin/timer') {
-          await adminTimerAction(db, body.action, body.durationSec);
-          await broadcastState(db, 'state');
-          return sendJson(res, 200, { ok: true, state: await buildStateFor(db, session) });
+          await adminTimerAction(supabase, body.action, body.durationSec);
+          await broadcastState(supabase, 'state');
+          const { payload } = await resolveState(supabase, req, 'admin');
+          return sendJson(res, 200, { ok: true, state: payload });
         }
 
         if (method === 'POST' && pathname === '/api/admin/settings') {
-          await adminUpdateSettings(db, body);
-          await broadcastState(db, 'state');
-          return sendJson(res, 200, { ok: true, state: await buildStateFor(db, session) });
+          await adminUpdateSettings(supabase, body);
+          await broadcastState(supabase, 'state');
+          const { payload } = await resolveState(supabase, req, 'admin');
+          return sendJson(res, 200, { ok: true, state: payload });
         }
 
         if (method === 'POST' && pathname === '/api/admin/teams') {
-          const out = await adminManageTeam(db, body.action, body);
-          await broadcastState(db, 'state');
-          return sendJson(res, 200, { ok: true, ...out, state: await buildStateFor(db, session) });
+          const out = await adminManageTeam(supabase, body.action, body);
+          await broadcastState(supabase, 'state');
+          const { payload } = await resolveState(supabase, req, 'admin');
+          return sendJson(res, 200, { ok: true, ...out, state: payload });
         }
 
         if (method === 'POST' && pathname === '/api/admin/players') {
-          const out = await adminManagePlayers(db, body.action, body);
-          await broadcastState(db, 'state');
-          return sendJson(res, 200, { ok: true, ...out, state: await buildStateFor(db, session) });
+          const out = await adminManagePlayers(supabase, body.action, body);
+          await broadcastState(supabase, 'state');
+          const { payload } = await resolveState(supabase, req, 'admin');
+          return sendJson(res, 200, { ok: true, ...out, state: payload });
         }
 
         if (method === 'POST' && pathname === '/api/admin/reset-auction') {
-          const out = await adminResetAuction(db);
-          await broadcastState(db, 'state');
-          return sendJson(res, 200, { ok: true, ...out, state: await buildStateFor(db, session) });
+          const out = await adminResetAuction(supabase);
+          await broadcastState(supabase, 'state');
+          const { payload } = await resolveState(supabase, req, 'admin');
+          return sendJson(res, 200, { ok: true, ...out, state: payload });
         }
 
         if (method === 'POST' && pathname === '/api/admin/pin') {
@@ -465,7 +581,11 @@ function createAppHandler(options = {}) {
           if (!/^\d{4,12}$/.test(newPin)) {
             return sendJson(res, 400, { error: 'Admin PIN must be 4–12 digits', code: 'INVALID_PIN' });
           }
-          await db.run('UPDATE admin_accounts SET pin_hash = ? WHERE id = ?', [hashPin(newPin), session.admin_id]);
+          const { error: pinErr } = await supabase
+            .from('admin_accounts')
+            .update({ pin_hash: hashPin(newPin) })
+            .eq('id', session.admin_id);
+          throwIfSupabaseError(pinErr, AuctionError);
           return sendJson(res, 200, { ok: true });
         }
       }

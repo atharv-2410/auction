@@ -54,8 +54,33 @@
       var csvText = '';
       var analysisCsvText = '';
       var authErr = '';
+      var busyAction = false;
+      var PAGE_SIZE = 25;
+      var setupPage = 1;
+      var setupSearch = '';
+      var playersPage = 1;
+      var playersSearch = '';
+      var bidsPage = 1;
 
+      app.innerHTML = PAD.skeletonHtml('Loading administrator control desk');
       PAD.initDialogFallback();
+      PAD.installGlobalErrorHandlers(function () {
+        if (!latestState) app.innerHTML = PAD.skeletonHtml('Reconnecting to auction server');
+      });
+
+      function renderPager(kind, page, totalItems) {
+        var totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
+        if (totalItems <= PAGE_SIZE) return '';
+        var p = Math.max(1, Math.min(page, totalPages));
+        return '<div class="pager">' +
+          '<span class="hint">Showing ' + (((p - 1) * PAGE_SIZE) + 1) + '–' + Math.min(totalItems, p * PAGE_SIZE) + ' of ' + totalItems + '</span>' +
+          '<div class="row">' +
+            '<button type="button" class="btn sm" data-page-kind="' + kind + '" data-page-val="' + (p - 1) + '"' + (p <= 1 ? ' disabled' : '') + '>Prev</button>' +
+            '<span class="hint">Page ' + p + ' / ' + totalPages + '</span>' +
+            '<button type="button" class="btn sm" data-page-kind="' + kind + '" data-page-val="' + (p + 1) + '"' + (p >= totalPages ? ' disabled' : '') + '>Next</button>' +
+          '</div>' +
+        '</div>';
+      }
 
       function setConn(status, errMsg) {
         connChip.textContent = status === 'live' ? 'Live' : 'Reconnecting…';
@@ -187,7 +212,18 @@
           '</div>';
         }).join('');
 
-        var playersList = (st.players || []).map(function (p) {
+        var allSetupPlayers = st.players || [];
+        var sq = setupSearch.trim().toLowerCase();
+        var filteredSetupPlayers = sq
+          ? allSetupPlayers.filter(function (p) {
+              return String(p.name || '').toLowerCase().includes(sq) || String(p.role || '').toLowerCase().includes(sq);
+            })
+          : allSetupPlayers;
+        var totalSetupPages = Math.max(1, Math.ceil(filteredSetupPlayers.length / PAGE_SIZE));
+        setupPage = Math.max(1, Math.min(setupPage, totalSetupPages));
+        var pagedSetupPlayers = filteredSetupPlayers.slice((setupPage - 1) * PAGE_SIZE, setupPage * PAGE_SIZE);
+
+        var playersList = pagedSetupPlayers.map(function (p) {
           var locked = p.status === 'sold' || p.status === 'active';
           return '<div class="prow">' +
             '<input class="n" type="text" value="' + PAD.esc(p.name) + '" data-pfield="name" data-pid="' + PAD.esc(p.id) + '"' + (locked ? ' disabled' : '') + '>' +
@@ -219,9 +255,11 @@
             '<button type="button" class="btn" data-action="load-default">Load Default 110</button>' +
             '<button type="button" class="btn bad" data-action="reset-auction">Start New Auction Round</button></div></div>' +
             '<label class="f">Bulk Import (Name, Role, Base price or ₹2 Cr, Rating)<textarea id="bulk-import" placeholder="Virat Kohli, Batter, ₹2 Cr, 95"></textarea></label>' +
-            '<div><button type="button" class="btn" data-action="import-players">Add Pasted Players</button></div>' +
+            '<div class="row between"><button type="button" class="btn" data-action="import-players">Add Pasted Players</button>' +
+              '<input id="setup-players-search" type="search" placeholder="Search player pool…" value="' + PAD.esc(setupSearch) + '" style="max-width:260px"></div>' +
             '<div class="prow-head"><span class="n">Player</span><span class="r">Role</span><span class="b">Base</span><span class="rat">Rating</span><span class="act"></span></div>' +
-            playersList +
+            (playersList || '<div class="empty">No matching players.</div>') +
+            renderPager('setup', setupPage, filteredSetupPlayers.length) +
           '</div>' +
           '<form class="panel" id="admin-pin-form"><h2>Admin Security</h2>' +
             '<div class="row"><label class="f" style="flex:1 1 200px">New Admin PIN (4–12 digits)<input id="new-admin-pin" type="password" inputmode="numeric" minlength="4" maxlength="12" placeholder="Enter new Admin PIN" required></label>' +
@@ -245,20 +283,29 @@
 
       function renderPlayersTab(st) {
         var s = st.auction;
-        var list = (st.players || []).filter(function (p) { return filter === 'all' || p.status === filter; });
+        var pq = playersSearch.trim().toLowerCase();
+        var list = (st.players || []).filter(function (p) {
+          if (filter !== 'all' && p.status !== filter) return false;
+          if (pq && !String(p.name || '').toLowerCase().includes(pq) && !String(p.role || '').toLowerCase().includes(pq)) return false;
+          return true;
+        });
+        var totalPlayerPages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+        playersPage = Math.max(1, Math.min(playersPage, totalPlayerPages));
+        var paged = list.slice((playersPage - 1) * PAGE_SIZE, playersPage * PAGE_SIZE);
         var chips = ['all', 'pending', 'sold', 'unsold', 'skipped'].map(function (k) {
           return '<button type="button" class="btn' + (filter === k ? ' pri' : '') + '" data-filter="' + k + '">' + k[0].toUpperCase() + k.slice(1) + '</button>';
         }).join('');
-        var rows = list.map(function (p) {
+        var rows = paged.map(function (p) {
           return '<tr><td class="num" data-value="' + p.rank + '">#' + p.rank + '</td><td>' + PAD.esc(p.name) + '</td><td>' + PAD.esc(p.role) + '</td><td class="num" data-value="' + p.rating + '">' + p.rating + '</td><td class="num" data-value="' + p.basePrice + '">' + PAD.fmt(p.basePrice, s) + '</td><td><span class="chip ' + p.status + '">' + p.status + '</span></td><td>' + PAD.esc(p.teamName || '') + '</td><td class="num" data-value="' + (p.status === 'sold' ? p.soldPrice : -1) + '">' + (p.status === 'sold' ? PAD.fmt(p.soldPrice, s) : '') + '</td></tr>';
         }).join('');
-        return '<div class="panel"><div class="row">' + chips + '</div>' +
+        return '<div class="panel"><div class="row between"><div class="row">' + chips + '</div><input id="players-search" type="search" placeholder="Filter players…" value="' + PAD.esc(playersSearch) + '" style="max-width:240px"></div>' +
           '<div class="sr-only" role="status" id="admin-players-status"></div>' +
           '<div class="tablewrap" tabindex="0" role="region" aria-labelledby="admin-players-cap"><table id="admin-players"><caption id="admin-players-cap" class="sr-only">Players</caption><thead><tr>' +
           PAD.sortBtn('admin-players', 'Rank', 'number', true) + PAD.sortBtn('admin-players', 'Player', 'text', false) + PAD.sortBtn('admin-players', 'Role', 'text', false) +
           PAD.sortBtn('admin-players', 'Rating', 'number', true) + PAD.sortBtn('admin-players', 'Base', 'number', true) + PAD.sortBtn('admin-players', 'Status', 'text', false) +
           PAD.sortBtn('admin-players', 'Team', 'text', false) + PAD.sortBtn('admin-players', 'Sold for', 'number', true) +
           '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
+          renderPager('players', playersPage, list.length) +
           '<div class="row"><button type="button" class="btn" data-action="csv">Copy results as CSV</button><button type="button" class="btn" data-action="requeue">Requeue Unsold / Skipped</button></div>' +
           (csvText ? '<label class="f">CSV<textarea readonly>' + PAD.esc(csvText) + '</textarea></label>' : '') +
         '</div>';
@@ -279,47 +326,76 @@
       function renderBidsTab(st) {
         var s = st.auction;
         var bids = st.allBids || [];
+        var totalBidPages = Math.max(1, Math.ceil(bids.length / PAGE_SIZE));
+        bidsPage = Math.max(1, Math.min(bidsPage, totalBidPages));
+        var pagedBids = bids.slice((bidsPage - 1) * PAGE_SIZE, bidsPage * PAGE_SIZE);
         return '<div class="panel"><h2>Immutable Bid History (' + bids.length + ' latest)</h2>' +
-          (bids.length
+          (pagedBids.length
             ? '<div class="tablewrap"><table><thead><tr><th>Time</th><th>Bid ID</th><th>Player</th><th>Team</th><th class="num">Amount</th></tr></thead><tbody>' +
-              bids.map(function (b) {
+              pagedBids.map(function (b) {
                 return '<tr><td class="hint">' + new Date(b.createdAt).toLocaleTimeString() + '</td><td class="hint">' + PAD.esc(b.id) + '</td><td>' + PAD.esc(b.playerName) + '</td><td>' + PAD.esc(b.teamName) + '</td><td class="num"><b>' + PAD.fmt(b.amount, s) + '</b></td></tr>';
               }).join('') +
-              '</tbody></table></div>'
+              '</tbody></table></div>' +
+              renderPager('bids', bidsPage, bids.length)
             : '<div class="empty">No bids recorded yet.</div>') +
         '</div>';
       }
 
       function render() {
         if (!latestState) return;
-        if (latestState.role !== 'admin') {
-          renderLogin();
-          return;
-        }
-        logoutBtn.hidden = false;
-        var s = latestState.auction;
-        headsub.textContent = s.title + ' · ' + latestState.teams.length + ' teams · ' + s.counts.total + ' players · ' + s.counts.sold + ' sold';
+        PAD.safeRender(app, function () {
+          if (latestState.role !== 'admin') {
+            renderLogin();
+            return;
+          }
+          logoutBtn.hidden = false;
+          var s = latestState.auction;
+          headsub.textContent = s.title + ' · ' + latestState.teams.length + ' teams · ' + s.counts.total + ' players · ' + s.counts.sold + ' sold';
 
-        var tabs = '<nav class="tabs" role="tablist">' +
-          [['live', 'Live Control'], ['setup', 'Setup & PINs'], ['teams', 'Teams'], ['players', 'Players'], ['analysis', 'Analysis'], ['bids', 'Bid Ledger']].map(function (t) {
-            return '<button type="button" class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (view === t[0]) + '">' + t[1] + '</button>';
-          }).join('') +
-        '</nav>';
+          var tabs = '<nav class="tabs" role="tablist">' +
+            [['live', 'Live Control'], ['setup', 'Setup & PINs'], ['teams', 'Teams'], ['players', 'Players'], ['analysis', 'Analysis'], ['bids', 'Bid Ledger']].map(function (t) {
+              return '<button type="button" class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (view === t[0]) + '">' + t[1] + '</button>';
+            }).join('') +
+          '</nav>';
 
-        var content = view === 'live' ? renderLiveTab(latestState)
-          : view === 'setup' ? renderSetupTab(latestState)
-          : view === 'teams' ? renderTeamsTab(latestState)
-          : view === 'players' ? renderPlayersTab(latestState)
-          : view === 'analysis' ? renderAnalysisTab(latestState)
-          : renderBidsTab(latestState);
+          var content = view === 'live' ? renderLiveTab(latestState)
+            : view === 'setup' ? renderSetupTab(latestState)
+            : view === 'teams' ? renderTeamsTab(latestState)
+            : view === 'players' ? renderPlayersTab(latestState)
+            : view === 'analysis' ? renderAnalysisTab(latestState)
+            : renderBidsTab(latestState);
 
-        var warnBanner = latestState.storageWarning
-          ? '<div class="panel" style="border-color:var(--bid);background:var(--bid-bg)"><b>Storage Notice:</b> ' + PAD.esc(latestState.storageWarning) + '</div>'
-          : '';
-
-        app.innerHTML = warnBanner + tabs + content;
-        PAD.bindSortableTables(app);
+          app.innerHTML = tabs + content;
+          PAD.bindSortableTables(app);
+        }, function () {
+          sync.refresh();
+        });
       }
+
+      function applyApiState(st) {
+        if (!st) return;
+        latestState = st;
+        sync.noteState(st);
+      }
+
+      app.addEventListener('input', function (e) {
+        var el = e.target;
+        if (el.id === 'setup-players-search') {
+          setupSearch = el.value;
+          setupPage = 1;
+          var pos = el.selectionStart;
+          render();
+          var inp = document.getElementById('setup-players-search');
+          if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch (_) {} }
+        } else if (el.id === 'players-search') {
+          playersSearch = el.value;
+          playersPage = 1;
+          var pos2 = el.selectionStart;
+          render();
+          var inp2 = document.getElementById('players-search');
+          if (inp2) { inp2.focus(); try { inp2.setSelectionRange(pos2, pos2); } catch (_) {} }
+        }
+      });
 
       app.addEventListener('submit', async function (e) {
         if (e.target.id === 'admin-login-form') {
@@ -330,8 +406,7 @@
               method: 'POST',
               body: { pin: document.getElementById('admin-pin-input').value }
             });
-            sync.reconnect();
-            await sync.refresh();
+            await sync.resetAuthAndRefresh();
             PAD.toast('Admin session unlocked');
           } catch (err) {
             authErr = err.message || 'Invalid PIN';
@@ -354,7 +429,7 @@
           fd.forEach(function (v, k) { body[k] = v; });
           try {
             var res = await PAD.api('/api/admin/settings', { method: 'POST', body: body });
-            latestState = res.state;
+            applyApiState(res.state);
             render();
             PAD.toast('Settings saved');
           } catch (err) {
@@ -370,7 +445,7 @@
           payload[el.dataset.teamField] = el.value;
           try {
             var res = await PAD.api('/api/admin/teams', { method: 'POST', body: payload });
-            latestState = res.state;
+            applyApiState(res.state);
             PAD.toast('Team updated');
           } catch (err) { PAD.toast(err.message); render(); }
         } else if (el.dataset.pfield) {
@@ -378,7 +453,7 @@
           pPayload[el.dataset.pfield] = el.value;
           try {
             var pRes = await PAD.api('/api/admin/players', { method: 'POST', body: pPayload });
-            latestState = pRes.state;
+            applyApiState(pRes.state);
             PAD.toast('Player updated');
           } catch (err) { PAD.toast(err.message); render(); }
         }
@@ -389,24 +464,40 @@
         if (tab) { view = tab.dataset.tab; render(); return; }
 
         var flt = e.target.closest('[data-filter]');
-        if (flt) { filter = flt.dataset.filter; render(); return; }
+        if (flt) { filter = flt.dataset.filter; playersPage = 1; render(); return; }
 
+        var pg = e.target.closest('[data-page-kind]');
+        if (pg) {
+          var kind = pg.dataset.pageKind;
+          var val = parseInt(pg.dataset.pageVal || '1', 10) || 1;
+          if (kind === 'setup') setupPage = val;
+          else if (kind === 'players') playersPage = val;
+          else if (kind === 'bids') bidsPage = val;
+          render();
+          return;
+        }
+
+        if (busyAction) return;
+        var actionBtn = e.target.closest('[data-lifecycle],[data-timer],[data-select-next],[data-pick-selected],[data-resolve],[data-gen-pin],[data-set-pin],[data-del-team],[data-del-player],[data-action]');
+        if (!actionBtn) return;
+
+        busyAction = true;
         try {
           var lc = e.target.closest('[data-lifecycle]');
           if (lc) {
-            latestState = (await PAD.api('/api/admin/lifecycle', { method: 'POST', body: { action: lc.dataset.lifecycle } })).state;
+            applyApiState((await PAD.api('/api/admin/lifecycle', { method: 'POST', body: { action: lc.dataset.lifecycle } })).state);
             render(); return;
           }
 
           var tm = e.target.closest('[data-timer]');
           if (tm) {
-            latestState = (await PAD.api('/api/admin/timer', { method: 'POST', body: { action: tm.dataset.timer } })).state;
+            applyApiState((await PAD.api('/api/admin/timer', { method: 'POST', body: { action: tm.dataset.timer } })).state);
             render(); return;
           }
 
           var sn = e.target.closest('[data-select-next]');
           if (sn) {
-            latestState = (await PAD.api('/api/admin/lot/select', { method: 'POST', body: { autoOpen: sn.dataset.selectNext === '1' } })).state;
+            applyApiState((await PAD.api('/api/admin/lot/select', { method: 'POST', body: { autoOpen: sn.dataset.selectNext === '1' } })).state);
             render(); return;
           }
 
@@ -414,20 +505,20 @@
           if (ps) {
             var pid = document.getElementById('pick-player').value;
             if (!pid) { PAD.toast('Choose a player first'); return; }
-            latestState = (await PAD.api('/api/admin/lot/select', { method: 'POST', body: { playerId: pid, autoOpen: ps.dataset.pickSelected === '1' } })).state;
+            applyApiState((await PAD.api('/api/admin/lot/select', { method: 'POST', body: { playerId: pid, autoOpen: ps.dataset.pickSelected === '1' } })).state);
             render(); return;
           }
 
           var rs = e.target.closest('[data-resolve]');
           if (rs) {
-            latestState = (await PAD.api('/api/admin/lot/resolve', { method: 'POST', body: { resolution: rs.dataset.resolve } })).state;
+            applyApiState((await PAD.api('/api/admin/lot/resolve', { method: 'POST', body: { resolution: rs.dataset.resolve } })).state);
             render(); return;
           }
 
           var gp = e.target.closest('[data-gen-pin]');
           if (gp) {
             var gRes = await PAD.api('/api/admin/teams', { method: 'POST', body: { action: 'set_pin', teamId: gp.dataset.genPin } });
-            latestState = gRes.state;
+            applyApiState(gRes.state);
             render();
             if (gRes.generatedPin) showGeneratedPin(gp.dataset.tname, gRes.generatedPin);
             return;
@@ -437,7 +528,7 @@
           if (sp) {
             var inp = document.getElementById('cpin-' + sp.dataset.setPin);
             var sRes = await PAD.api('/api/admin/teams', { method: 'POST', body: { action: 'set_pin', teamId: sp.dataset.setPin, pin: inp ? inp.value : '' } });
-            latestState = sRes.state;
+            applyApiState(sRes.state);
             render();
             PAD.toast('Team PIN updated');
             return;
@@ -445,13 +536,13 @@
 
           var dt = e.target.closest('[data-del-team]');
           if (dt) {
-            latestState = (await PAD.api('/api/admin/teams', { method: 'POST', body: { action: 'delete', teamId: dt.dataset.delTeam } })).state;
+            applyApiState((await PAD.api('/api/admin/teams', { method: 'POST', body: { action: 'delete', teamId: dt.dataset.delTeam } })).state);
             render(); PAD.toast('Team removed'); return;
           }
 
           var dp = e.target.closest('[data-del-player]');
           if (dp) {
-            latestState = (await PAD.api('/api/admin/players', { method: 'POST', body: { action: 'delete', playerId: dp.dataset.delPlayer } })).state;
+            applyApiState((await PAD.api('/api/admin/players', { method: 'POST', body: { action: 'delete', playerId: dp.dataset.delPlayer } })).state);
             render(); PAD.toast('Player removed'); return;
           }
 
@@ -461,33 +552,33 @@
 
           if (a === 'add-team') {
             var addT = await PAD.api('/api/admin/teams', { method: 'POST', body: { action: 'add' } });
-            latestState = addT.state; render();
+            applyApiState(addT.state); render();
             if (addT.generatedPin) showGeneratedPin('New Team', addT.generatedPin);
           } else if (a === 'add-player') {
-            latestState = (await PAD.api('/api/admin/players', { method: 'POST', body: { action: 'add', name: 'New Player' } })).state;
+            applyApiState((await PAD.api('/api/admin/players', { method: 'POST', body: { action: 'add', name: 'New Player' } })).state);
             render();
           } else if (a === 'load-default') {
-            latestState = (await PAD.api('/api/admin/players', { method: 'POST', body: { action: 'load_default' } })).state;
+            applyApiState((await PAD.api('/api/admin/players', { method: 'POST', body: { action: 'load_default' } })).state);
             render(); PAD.toast('Loaded 110 default players');
           } else if (a === 'import-players') {
             var text = document.getElementById('bulk-import').value;
             var imp = await PAD.api('/api/admin/players', { method: 'POST', body: { action: 'import', text: text } });
-            latestState = imp.state; render(); PAD.toast(imp.added + ' players added');
+            applyApiState(imp.state); render(); PAD.toast(imp.added + ' players added');
           } else if (a === 'requeue') {
             var rq = await PAD.api('/api/admin/players', { method: 'POST', body: { action: 'requeue' } });
-            latestState = rq.state; render(); PAD.toast('Requeued ' + rq.requeued + ' players');
+            applyApiState(rq.state); render(); PAD.toast('Requeued ' + rq.requeued + ' players');
           } else if (a === 'reset-auction') {
-            latestState = (await PAD.api('/api/admin/reset-auction', { method: 'POST', body: {} })).state;
+            applyApiState((await PAD.api('/api/admin/reset-auction', { method: 'POST', body: {} })).state);
             render(); PAD.toast('Started new auction round (previous bid history preserved)');
           } else if (a === 'save-formation') {
             var f = {};
             document.querySelectorAll('[data-formation-role]').forEach(function (inp) {
               f[inp.dataset.formationRole] = Math.max(0, Math.round(parseFloat(inp.value) || 0));
             });
-            latestState = (await PAD.api('/api/admin/settings', { method: 'POST', body: { formation: f } })).state;
+            applyApiState((await PAD.api('/api/admin/settings', { method: 'POST', body: { formation: f } })).state);
             render(); PAD.toast('Formation targets saved');
           } else if (a === 'reset-formation') {
-            latestState = (await PAD.api('/api/admin/settings', { method: 'POST', body: { formation: null } })).state;
+            applyApiState((await PAD.api('/api/admin/settings', { method: 'POST', body: { formation: null } })).state);
             render(); PAD.toast('Formation targets auto-balanced');
           } else if (a === 'csv') {
             var rows = [['Pool Rank', 'Player', 'Role', 'Rating', 'Base', 'Status', 'Team', 'Sold for']];
@@ -508,32 +599,36 @@
           }
         } catch (err) {
           PAD.toast(err.message || 'Action failed');
+        } finally {
+          busyAction = false;
         }
       });
 
       logoutBtn.addEventListener('click', async function () {
-        await PAD.api('/api/auth/logout', { method: 'POST', body: {} });
-        sync.reconnect();
-        await sync.refresh();
-        PAD.toast('Signed out');
+        logoutBtn.disabled = true;
+        try {
+          await PAD.api('/api/auth/logout', { method: 'POST', body: { scope: 'admin' } });
+          await sync.resetAuthAndRefresh();
+          PAD.toast('Signed out');
+        } catch (err) {
+          PAD.toast(err.message || 'Logout failed');
+        } finally {
+          logoutBtn.disabled = false;
+        }
       });
 
       var sync = PAD.createRealtimeSync(function (st) {
         latestState = st;
-        // Do not blow away active input focus while admin is typing in Setup
         var activeEl = document.activeElement;
         if (latestState.role === 'admin' && view === 'setup' && activeEl && app.contains(activeEl) && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName)) {
           return;
         }
         render();
-      }, setConn);
+      }, setConn, { scope: 'admin' });
 
       setInterval(function () {
         if (!latestState) return;
-        var box = document.querySelector('[data-timer-box]');
-        if (box) {
-          box.outerHTML = PAD.renderTimerHtml(latestState.timer, sync.getClockOffset());
-        }
+        PAD.updateTimerDom(latestState.timer, sync.getClockOffset());
       }, 200);
     })();
   </script>
