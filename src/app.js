@@ -197,6 +197,25 @@ function createAppHandler(options = {}) {
     });
   }
 
+  async function handleBidPlacement(supabase, req, res, teamId, expectedBid, scope) {
+    try {
+      const result = await placeBid(supabase, teamId, expectedBid);
+      await broadcastState(supabase, 'state');
+      const { payload } = await resolveState(supabase, req, scope);
+      return sendJson(res, 200, { ok: true, bid: result, state: payload });
+    } catch (err) {
+      if (err instanceof AuctionError && err.status === 409) {
+        const { payload } = await resolveState(supabase, req, scope);
+        return sendJson(res, 409, {
+          error: err.message,
+          code: err.code,
+          state: payload
+        });
+      }
+      throw err;
+    }
+  }
+
   async function handleRequest(req, res) {
     const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     let pathname = urlObj.pathname;
@@ -491,22 +510,7 @@ function createAppHandler(options = {}) {
           return sendJson(res, 403, { error: 'Only authenticated teams can place bids', code: 'FORBIDDEN' });
         }
         const body = await readJsonBody(req);
-        try {
-          const result = await placeBid(supabase, session.team_id, body.expectedBid);
-          await broadcastState(supabase, 'state');
-          const { payload } = await resolveState(supabase, req, 'team');
-          return sendJson(res, 200, { ok: true, bid: result, state: payload });
-        } catch (err) {
-          if (err instanceof AuctionError && err.status === 409) {
-            const { payload } = await resolveState(supabase, req, 'team');
-            return sendJson(res, 409, {
-              error: err.message,
-              code: err.code,
-              state: payload
-            });
-          }
-          throw err;
-        }
+        return handleBidPlacement(supabase, req, res, session.team_id, body.expectedBid, 'team');
       }
 
       if (pathname.startsWith('/api/admin/')) {
@@ -539,6 +543,14 @@ function createAppHandler(options = {}) {
           await broadcastState(supabase, 'state');
           const { payload } = await resolveState(supabase, req, 'admin');
           return sendJson(res, 200, { ok: true, state: payload });
+        }
+
+        if (method === 'POST' && pathname === '/api/admin/bid') {
+          const teamId = String(body.teamId || '').trim();
+          if (!teamId) {
+            return sendJson(res, 400, { error: 'Team selection is required', code: 'MISSING_TEAM' });
+          }
+          return handleBidPlacement(supabase, req, res, teamId, body.expectedBid, 'admin');
         }
 
         if (method === 'POST' && pathname === '/api/admin/timer') {

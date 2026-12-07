@@ -679,6 +679,46 @@ test('Full multi-team auction flow: auth, rate limits, 5-team concurrency, budge
     assert.equal(poorBid.status, 409);
     assert.equal(poorBid.json.code, 'INSUFFICIENT_PURSE');
 
+    // 9b. Default 25-company pool & Admin Place Bid for Team
+    assert.equal(DEFAULT_PLAYERS.length, 25);
+    assert.ok(DEFAULT_PLAYERS.every((p) => p[2] === 1000));
+
+    const teamAdminBidTry = await bidders[0].client.req('/api/admin/bid', {
+      method: 'POST',
+      body: { teamId: teams[8].id, expectedBid: 0 }
+    });
+    assert.equal(teamAdminBidTry.status, 403);
+
+    const missingTeamAdminBid = await admin.req('/api/admin/bid', {
+      method: 'POST',
+      body: { expectedBid: 0 }
+    });
+    assert.equal(missingTeamAdminBid.status, 400);
+    assert.equal(missingTeamAdminBid.json.code, 'MISSING_TEAM');
+
+    const adminBidRes = await admin.req('/api/admin/bid', {
+      method: 'POST',
+      body: { teamId: teams[8].id, expectedBid: 0 }
+    });
+    assert.equal(adminBidRes.status, 200);
+    assert.equal(adminBidRes.json.ok, true);
+    assert.equal(adminBidRes.json.bid.teamId, teams[8].id);
+    assert.equal(adminBidRes.json.bid.amount, 1000);
+
+    const adminSameLeader = await admin.req('/api/admin/bid', {
+      method: 'POST',
+      body: { teamId: teams[8].id, expectedBid: 1000 }
+    });
+    assert.equal(adminSameLeader.status, 409);
+    assert.equal(adminSameLeader.json.code, 'ALREADY_HIGHEST');
+
+    const adminStaleBid = await admin.req('/api/admin/bid', {
+      method: 'POST',
+      body: { teamId: teams[9].id, expectedBid: 0 }
+    });
+    assert.equal(adminStaleBid.status, 409);
+    assert.equal(adminStaleBid.json.code, 'STALE_BID');
+
     // 10. PIN rotation revokes existing session
     const t3 = new ClientSession(srv.baseUrl);
     await t3.req('/api/auth/team-login', { method: 'POST', body: { teamId: teams[2].id, pin: '1234' } });

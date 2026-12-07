@@ -256,11 +256,11 @@ test('Live Supabase end-to-end: RLS, auth, CRUD, concurrent bidding, Realtime, r
     const pubAfter = await pub.req('/api/state');
     assert.equal(pubAfter.json.auction.counts.sold, 1);
 
-    // 10. Reset auction cleanly back to 0 sold / 110 pending players while preserving test history in completed round
+    // 10. Reset auction cleanly back to 0 sold / 25 pending pool while preserving test history in completed round
     const resetRes = await admin.req('/api/admin/reset-auction', { method: 'POST', body: {} });
     assert.equal(resetRes.status, 200);
     assert.equal(resetRes.json.state.auction.counts.sold, 0);
-    assert.equal(resetRes.json.state.auction.counts.total, 110);
+    assert.equal(resetRes.json.state.auction.counts.total, 25);
     assert.equal(resetRes.json.state.teams.length, teams.length);
 
     // Verify Supabase Realtime received live Postgres change notifications

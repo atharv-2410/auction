@@ -184,6 +184,23 @@
               PAD.esc(b.teamName) + '</span><b>' + PAD.fmt(b.amount, s) + '</b></li>';
           }).join('');
 
+          var biddingOpen = s.status === 'live' && s.biddingStatus === 'open';
+          var teamBidButtons = st.teams.map(function (t) {
+            var isLeading = lot.highestTeamId === t.id;
+            var isFull = t.squadCount >= s.maxSquad;
+            var lowPurse = t.remainingPurse < lot.nextValidBid;
+            var canBid = biddingOpen && !isLeading && !isFull && !lowPurse;
+            var statusBadge = isLeading
+              ? '<span class="chip good">Leading</span>'
+              : (isFull ? '<span class="chip bad">Full</span>' : (lowPurse ? '<span class="chip warn">Low purse</span>' : '<span class="chip">' + t.squadCount + '/' + s.maxSquad + '</span>'));
+            return '<button type="button" class="btn" data-admin-bid="' + PAD.esc(t.id) + '" style="display:flex;flex-direction:column;align-items:stretch;gap:6px;text-align:left;padding:10px 12px;border-top:4px solid ' + PAD.tcolor(t.colorIndex) + '"' + (canBid ? '' : ' disabled') + '>' +
+              '<div class="row between"><span style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+                '<span class="dot" style="margin-right:6px;background:' + PAD.tcolor(t.colorIndex) + '"></span>' + PAD.esc(t.name) + '</span>' + statusBadge + '</div>' +
+              '<div class="row between"><span class="hint">Left: ' + PAD.fmt(t.remainingPurse, s) + '</span>' +
+                '<span style="font-weight:600;color:' + (canBid ? 'var(--bid)' : 'var(--muted)') + '">' + (isLeading ? 'Current High' : ('Bid ' + PAD.fmt(lot.nextValidBid, s))) + '</span></div>' +
+            '</button>';
+          }).join('');
+
           stagePanel = '<div class="stage"><div class="card">' +
             '<div class="row between"><div class="row"><span class="chip">' + PAD.esc(p.role || 'Player') + '</span><span class="chip">Rank #' + p.rank + ' · ' + p.rating + '/100</span></div><span class="hint">Lot #' + lot.lotNumber + '</span></div>' +
             '<div class="row" style="gap:14px">' + PAD.renderAvatar(p.name, p.imageUrl, 0, false) +
@@ -207,7 +224,11 @@
             (bidsHtml ? '<ul class="plain">' + bidsHtml + '</ul>' : '<div class="hint">No bids yet. Click Start Bidding to open to teams.</div>') +
             '<h3>Recent Events</h3>' +
             '<ul class="plain">' + st.recentEvents.slice(0, 6).map(function (e) { return '<li><span class="hint">' + PAD.esc(e.message) + '</span></li>'; }).join('') + '</ul>' +
-          '</div></div>';
+          '</div></div>' +
+          '<div class="panel"><div class="row between"><h2>Place Bid for Team</h2>' +
+            '<span class="hint">' + (biddingOpen ? 'Next valid bid: <b>' + PAD.fmt(lot.nextValidBid, s) + '</b> — tap a team to record bid' : 'Click <b>Start Bidding</b> (and Start Auction) to place bids for a team') + '</span></div>' +
+            '<div class="teamcards">' + teamBidButtons + '</div>' +
+          '</div>';
         } else {
           stagePanel = '<div class="panel"><h2>Select Next Player</h2>' +
             '<p class="hint">' + s.counts.pending + ' pending · ' + s.counts.sold + ' sold · ' + s.counts.unsold + ' unsold · ' + s.counts.skipped + ' skipped</p>' +
@@ -285,7 +306,7 @@
           '</div>' +
           '<div class="panel"><div class="row between"><h2>Player Pool (' + (st.players || []).length + ')</h2>' +
             '<div class="row"><button type="button" class="btn pri" data-action="add-player">Add Player</button>' +
-            '<button type="button" class="btn" data-action="load-default">Load Default 110</button>' +
+            '<button type="button" class="btn" data-action="load-default">Load Default 25</button>' +
             '<button type="button" class="btn bad" data-action="reset-auction">Start New Auction Round</button></div></div>' +
             '<label class="f">Bulk Import (Name, Role, Base price or ₹2 Cr, Rating)<textarea id="bulk-import" placeholder="Virat Kohli, Batter, ₹2 Cr, 95"></textarea></label>' +
             '<div class="row between"><button type="button" class="btn" data-action="import-players">Add Pasted Players</button>' +
@@ -511,7 +532,7 @@
         }
 
         if (busyAction) return;
-        var actionBtn = e.target.closest('[data-lifecycle],[data-timer],[data-select-next],[data-pick-selected],[data-resolve],[data-gen-pin],[data-set-pin],[data-del-team],[data-del-player],[data-action]');
+        var actionBtn = e.target.closest('[data-lifecycle],[data-timer],[data-select-next],[data-pick-selected],[data-resolve],[data-admin-bid],[data-gen-pin],[data-set-pin],[data-del-team],[data-del-player],[data-action]');
         if (!actionBtn) return;
 
         busyAction = true;
@@ -546,6 +567,26 @@
           if (rs) {
             applyApiState((await PAD.api('/api/admin/lot/resolve', { method: 'POST', body: { resolution: rs.dataset.resolve } })).state);
             render(); return;
+          }
+
+          var ab = e.target.closest('[data-admin-bid]');
+          if (ab && latestState && latestState.currentLot) {
+            try {
+              var abRes = await PAD.api('/api/admin/bid', {
+                method: 'POST',
+                body: { teamId: ab.dataset.adminBid, expectedBid: latestState.currentLot.currentBid }
+              });
+              applyApiState(abRes.state);
+              render();
+              if (abRes.bid && latestState && latestState.auction) {
+                PAD.toast('Bid recorded for ' + abRes.bid.teamName + ': ' + PAD.fmt(abRes.bid.amount, latestState.auction));
+              }
+            } catch (err) {
+              if (err.data && err.data.state) applyApiState(err.data.state);
+              render();
+              PAD.toast(err.message || 'Bid rejected');
+            }
+            return;
           }
 
           var gp = e.target.closest('[data-gen-pin]');
@@ -592,7 +633,7 @@
             render();
           } else if (a === 'load-default') {
             applyApiState((await PAD.api('/api/admin/players', { method: 'POST', body: { action: 'load_default' } })).state);
-            render(); PAD.toast('Loaded 110 default players');
+            render(); PAD.toast('Loaded 25 default companies');
           } else if (a === 'import-players') {
             var text = document.getElementById('bulk-import').value;
             var imp = await PAD.api('/api/admin/players', { method: 'POST', body: { action: 'import', text: text } });

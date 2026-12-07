@@ -6,7 +6,7 @@ A real-time, multi-device online player auction platform built with Node.js, **S
 - **Team Selection & PIN Auth (`/`)**: Clickable team cards with server-verified `scrypt`-hashed PINs (default team PIN `1234`), rate limiting, and `HttpOnly` sessions backed by `auth_sessions` and `auth_rate_limits`. Supports both individual devices and shared-device team switching (`Switch Team / Log Out`).
 - **Individual Team Dashboard (`/`)**: Live purse tracking, squad list, current player on the block, synchronized countdown timer, atomic **PLACE BID** action (`place_bid_atomic` RPC), private team bidding history, and live standings.
 - **Public Live Auction Display (`/display`)**: Read-only TV/projector display updated via Supabase Realtime with player info, highest bid/team, countdown timer, SOLD/UNSOLD banners, recent bids, and team purse leaderboard.
-- **Admin Control Desk (`/admin`)**: PIN-protected administrator panel (default admin PIN `12345678`) for auction lifecycle (`Start`, `Pause`, `Resume`), player/lot controls (`Next`, `Start/Pause/Resume/Close Bidding`, `SOLD`, `UNSOLD`, `Skip`), synchronized timer controls, team & PIN management, 110-player pool + bulk `₹ Cr` import, immutable bid ledger, and team formation/ranking analysis.
+- **Admin Control Desk (`/admin`)**: PIN-protected administrator panel (default admin PIN `12345678`) for auction lifecycle (`Start`, `Pause`, `Resume`), player/company lot controls (`Next`, `Start/Pause/Resume/Close Bidding`, `SOLD`, `UNSOLD`, `Skip`, plus **Place Bid for Team**), synchronized timer controls, team & PIN management, 25-company default pool + bulk `₹ Cr` import, immutable bid ledger, and team formation/ranking analysis.
 
 ## Environment Variables
 
